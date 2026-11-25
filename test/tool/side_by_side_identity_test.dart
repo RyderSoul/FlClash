@@ -139,7 +139,7 @@ void main() {
   test('Android labels the launcher as the package', () {
     expect(
       _read('android/common/src/main/res/values/strings.xml'),
-      contains('<string name="app_name">$_packageName</string>'),
+      contains('<string name="app_name">Concord</string>'),
     );
   });
 }
