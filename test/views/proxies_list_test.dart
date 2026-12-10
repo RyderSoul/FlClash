@@ -3,6 +3,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
+import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/proxies/card.dart';
 import 'package:fl_clash/views/proxies/list.dart';
 import 'package:fl_clash/views/views.dart';
@@ -12,10 +13,65 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:prism_ui/context.dart';
 import 'package:prism_ui/scaffold.dart';
 
+import '../helpers/glyph_finders.dart';
 import '../helpers/test_app.dart';
 import '../helpers/test_profiles.dart';
 
 void main() {
+  for (final type in ProxiesType.values) {
+    testWidgets('the more menu toggles hidden groups in ${type.name} layout', (
+      tester,
+    ) async {
+      final profile = Profile.normal().copyWith(currentGroupName: 'Hidden');
+      final groups = [
+        const Group(name: 'Visible', type: GroupType.Selector, hidden: false),
+        const Group(name: 'Hidden', type: GroupType.Selector, hidden: true),
+      ];
+      final container = ProviderContainer(
+        overrides: [
+          initProvider.overrideWithBuild((_, _) => true),
+          profilesProvider.overrideWith(() => TestProfiles([profile])),
+          currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
+          groupsProvider.overrideWithValue(groups),
+          proxiesStyleSettingProvider.overrideWithBuild(
+            (_, _) => ProxiesStyleProps(type: type),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      globalState.container = container;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TestApp(child: ProxiesView()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Hidden'), findsNothing);
+
+      await tester.tap(find.byGlyph(AppGlyphs.more));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Show hidden groups'));
+      await tester.pumpAndSettle();
+      expect(
+        container.read(proxiesStyleSettingProvider).showHiddenGroups,
+        true,
+      );
+      expect(find.text('Hidden'), findsWidgets);
+
+      await tester.tap(find.byGlyph(AppGlyphs.more));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Show hidden groups'));
+      await tester.pumpAndSettle();
+      expect(
+        container.read(proxiesStyleSettingProvider).showHiddenGroups,
+        false,
+      );
+      expect(find.text('Hidden'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   Future<ProviderContainer> pumpExpanded(
     WidgetTester tester, {
     bool ready = false,

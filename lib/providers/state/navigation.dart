@@ -15,8 +15,17 @@ NavigationItemsState navigationItemsState(Ref ref) {
   final mode = ref.watch(
     patchClashConfigProvider.select((state) => state.mode),
   );
+  final showHiddenGroups = ref.watch(
+    proxiesStyleSettingProvider.select((state) => state.showHiddenGroups),
+  );
   final hasGroups = ref.watch(
-    groupsProvider.select((groups) => _shownGroups(mode, groups).isNotEmpty),
+    groupsProvider.select(
+      (groups) => _shownGroups(
+        mode,
+        groups,
+        showHiddenGroups: showHiddenGroups,
+      ).isNotEmpty,
+    ),
   );
   final capturing = ref.watch(
     patchClashConfigProvider.select((state) => state.mitm.capturesHttp),

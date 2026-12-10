@@ -1542,6 +1542,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get filter => 'Filtro';
 
   @override
+  String get showHiddenGroups => 'Mostrar grupos ocultos';
+
+  @override
   String get hideTimeoutProxies => 'Ocultar proxies sin respuesta';
 
   @override

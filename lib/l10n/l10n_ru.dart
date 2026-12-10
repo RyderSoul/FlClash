@@ -1527,6 +1527,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get filter => 'Фильтр';
 
   @override
+  String get showHiddenGroups => 'Показывать скрытые группы';
+
+  @override
   String get hideTimeoutProxies => 'Скрывать прокси с таймаутом';
 
   @override
