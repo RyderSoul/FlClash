@@ -450,6 +450,7 @@
   "iconStylePlain": "纯图标",
   "iconStyleHidden": "隐藏",
   "filter": "筛选",
+  "showHiddenGroups": "显示隐藏策略组",
   "hideTimeoutProxies": "隐藏超时代理",
   "network": "网络",
   "bypassDomain": "排除域名",

@@ -1416,6 +1416,9 @@ class AppLocalizationsJa extends AppLocalizations {
   String get filter => 'フィルター';
 
   @override
+  String get showHiddenGroups => '非表示のグループを表示';
+
+  @override
   String get hideTimeoutProxies => 'タイムアウトしたプロキシを隠す';
 
   @override

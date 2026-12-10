@@ -5,18 +5,31 @@ GroupsState currentGroupsState(Ref ref) {
   final mode = ref.watch(
     patchClashConfigProvider.select((state) => state.mode),
   );
+  final showHiddenGroups = ref.watch(
+    proxiesStyleSettingProvider.select((state) => state.showHiddenGroups),
+  );
   final groups = ref.watch(groupsProvider);
   return GroupsState(
     value: EqualUnmodifiableListView<Group>([
-      for (final group in _shownGroups(mode, groups)) _withoutSelection(group),
+      for (final group in _shownGroups(
+        mode,
+        groups,
+        showHiddenGroups: showHiddenGroups,
+      ))
+        _withoutSelection(group),
     ]),
   );
 }
 
-Iterable<Group> _shownGroups(Mode mode, List<Group> groups) => switch (mode) {
+Iterable<Group> _shownGroups(
+  Mode mode,
+  List<Group> groups, {
+  required bool showHiddenGroups,
+}) => switch (mode) {
   Mode.direct => const <Group>[],
   Mode.global => groups,
-  Mode.rule => groups.where((item) => item.hidden == false),
+  Mode.rule =>
+    showHiddenGroups ? groups : groups.where((item) => item.hidden == false),
 };
 
 Group _withoutSelection(Group group) {

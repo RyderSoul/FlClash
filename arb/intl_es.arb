@@ -450,6 +450,7 @@
   "iconStylePlain": "Simple",
   "iconStyleHidden": "Oculto",
   "filter": "Filtro",
+  "showHiddenGroups": "Mostrar grupos ocultos",
   "hideTimeoutProxies": "Ocultar proxies sin respuesta",
   "network": "Red",
   "bypassDomain": "Dominios excluidos",

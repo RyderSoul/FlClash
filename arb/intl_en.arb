@@ -499,6 +499,7 @@
   "iconStylePlain": "Plain",
   "iconStyleHidden": "Hidden",
   "filter": "Filter",
+  "showHiddenGroups": "Show hidden groups",
   "hideTimeoutProxies": "Hide timed-out proxies",
   "network": "Network",
   "bypassDomain": "Bypass domains",

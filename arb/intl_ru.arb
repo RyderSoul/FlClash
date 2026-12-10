@@ -450,6 +450,7 @@
   "iconStylePlain": "Без подложки",
   "iconStyleHidden": "Скрыто",
   "filter": "Фильтр",
+  "showHiddenGroups": "Показывать скрытые группы",
   "hideTimeoutProxies": "Скрывать прокси с таймаутом",
   "network": "Сеть",
   "bypassDomain": "Исключённые домены",

@@ -450,6 +450,7 @@
   "iconStylePlain": "背景なし",
   "iconStyleHidden": "非表示",
   "filter": "フィルター",
+  "showHiddenGroups": "非表示のグループを表示",
   "hideTimeoutProxies": "タイムアウトしたプロキシを隠す",
   "network": "ネットワーク",
   "bypassDomain": "除外ドメイン",

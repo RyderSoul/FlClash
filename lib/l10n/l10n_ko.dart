@@ -1415,6 +1415,9 @@ class AppLocalizationsKo extends AppLocalizations {
   String get filter => '필터';
 
   @override
+  String get showHiddenGroups => '숨겨진 그룹 표시';
+
+  @override
   String get hideTimeoutProxies => '시간 초과된 프록시 숨기기';
 
   @override

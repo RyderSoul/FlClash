@@ -1409,6 +1409,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get filter => '筛选';
 
   @override
+  String get showHiddenGroups => '显示隐藏策略组';
+
+  @override
   String get hideTimeoutProxies => '隐藏超时代理';
 
   @override

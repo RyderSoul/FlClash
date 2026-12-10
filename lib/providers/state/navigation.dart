@@ -9,11 +9,18 @@ NavigationItemsState navigationItemsState(Ref ref) {
   final mode = ref.watch(
     patchClashConfigProvider.select((state) => state.mode),
   );
+  final showHiddenGroups = ref.watch(
+    proxiesStyleSettingProvider.select((state) => state.showHiddenGroups),
+  );
   final groups = ref.watch(
     groupsProvider.select(
       (groups) => (
         reported: groups.isNotEmpty,
-        shown: _shownGroups(mode, groups).isNotEmpty,
+        shown: _shownGroups(
+          mode,
+          groups,
+          showHiddenGroups: showHiddenGroups,
+        ).isNotEmpty,
       ),
     ),
   );

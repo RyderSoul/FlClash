@@ -2811,6 +2811,12 @@ abstract class AppLocalizations {
   /// **'Filter'**
   String get filter;
 
+  /// No description provided for @showHiddenGroups.
+  ///
+  /// In en, this message translates to:
+  /// **'Show hidden groups'**
+  String get showHiddenGroups;
+
   /// No description provided for @hideTimeoutProxies.
   ///
   /// In en, this message translates to:

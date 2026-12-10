@@ -1454,6 +1454,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get filter => 'Filter';
 
   @override
+  String get showHiddenGroups => 'Show hidden groups';
+
+  @override
   String get hideTimeoutProxies => 'Hide timed-out proxies';
 
   @override

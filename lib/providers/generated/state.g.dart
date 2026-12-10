@@ -1921,7 +1921,7 @@ final class CurrentGroupsStateProvider
 }
 
 String _$currentGroupsStateHash() =>
-    r'9d61f4edcd963441f2377fa4882f1cf85c24d55c';
+    r'09440e8ed3547d3549e3f50e6b3a6df7b2d0c769';
 
 @ProviderFor(proxyState)
 final proxyStateProvider = ProxyStateProvider._();
@@ -3038,7 +3038,7 @@ final class NavigationItemsStateProvider
 }
 
 String _$navigationItemsStateHash() =>
-    r'e679ac40d6974a371f08ae9bdcf3c9a2b73d0ffd';
+    r'552e40a262f7fee0b3ccd9dad14b4e0f179217fa';
 
 @ProviderFor(currentNavigationItemsState)
 final currentNavigationItemsStateProvider =
