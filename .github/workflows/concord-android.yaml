@@ -1,0 +1,239 @@
+name: Concord Android Release
+
+on:
+  push:
+    tags:
+      - 'v*-custom.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.9.6-pre.2-custom.1); leave empty to upload artifact only'
+        required: false
+        default: ''
+
+concurrency:
+  group: concord-android-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.2'
+  GO_VERSION: '1.27.3'
+  NDK_VERSION: r28c
+  CA_BUNDLE: cacert-2026-09-25.pem
+  CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
+
+jobs:
+  apk:
+    name: Build Concord Android ARM64 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      release_label: ${{ steps.meta.outputs.release_label }}
+      build_name: ${{ steps.meta.outputs.build_name }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve release version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+            publish=true
+          elif [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+            publish=true
+          else
+            tag="dev-${GITHUB_RUN_NUMBER}"
+            publish=false
+          fi
+
+          if [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+            build_name="${BASH_REMATCH[1]}"
+          else
+            build_name="$(sed -n 's/^version: \([^+]*\).*/\1/p' pubspec.yaml)"
+          fi
+
+          committed="$(sed -n 's/^version: .*+\([0-9]*\)$/\1/p' pubspec.yaml)"
+          build_number="$(date -u +%Y%m%d%H)"
+          if ((build_number <= ${committed:-0})); then
+            build_number=$((committed + 1))
+          fi
+
+          release_label="${tag#v}"
+          {
+            echo "tag=$tag"
+            echo "release_label=$release_label"
+            echo "build_name=$build_name"
+            echo "build_number=$build_number"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+          printf '{"APP_ENV":"prerelease","RELEASE_TAG":"%s"}\n' "$tag" > env.json
+          echo "Building Concord $tag ($build_name+$build_number)"
+
+      - name: Configure Android signing
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE KEY_ALIAS STORE_PASSWORD KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing repository Actions secret $name"
+              exit 1
+            fi
+          done
+          umask 077
+          printf '%s' "$KEYSTORE" | base64 --decode > android/app/keystore.jks
+          {
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'storePassword=%s\n' "$STORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+          } >> android/local.properties
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Setup NDK
+        uses: nttld/setup-ndk@v1
+        id: build-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+          link-to-sdk: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Install Flutter dependencies
+        run: |
+          flutter --version
+          flutter pub get
+
+      - name: Fetch CA certificates
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Build ARM64 release APK
+        env:
+          ANDROID_NDK_HOME: ${{ steps.build-ndk.outputs.ndk-path }}
+          BUILD_NAME: ${{ steps.meta.outputs.build_name }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
+          flutter build apk --release --split-per-abi --target-platform android-arm64 \
+            --dart-define-from-file=env.json \
+            --build-name "$BUILD_NAME" \
+            --build-number "$BUILD_NUMBER" \
+            --verbose
+
+      - name: Verify and package APK
+        env:
+          RELEASE_LABEL: ${{ steps.meta.outputs.release_label }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          apk="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          test -f "$apk"
+
+          aapt2="$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)"
+          badging="$("$aapt2" dump badging "$apk")"
+          echo "$badging" | head -n 5
+          grep -q "package: name='com.lumen.concord'" <<<"$badging"
+          grep -q "versionCode='$BUILD_NUMBER'" <<<"$badging"
+
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$apksigner" verify "$apk"
+
+          mkdir -p dist
+          cp "$apk" "dist/Concord-${RELEASE_LABEL}-android-arm64-v8a.apk"
+          (cd dist && sha256sum ./*.apk > SHA256SUMS)
+          ls -lh dist/
+          cat dist/SHA256SUMS
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: concord-android-arm64-${{ steps.meta.outputs.release_label }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Clean signing material
+        if: always()
+        run: rm -f android/app/keystore.jks android/local.properties
+
+  release:
+    name: Publish GitHub Release
+    needs: apk
+    if: needs.apk.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: concord-android-arm64-${{ needs.apk.outputs.release_label }}
+          path: dist
+
+      - name: Verify checksums and prepare release notes
+        env:
+          TAG: ${{ needs.apk.outputs.tag }}
+          BUILD_NAME: ${{ needs.apk.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.apk.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          cat > release.md <<EOF
+          基于上游 \`concord-net/FlClash\` 预发布主线（Concord Rust 内核）迁移构建，版本 \`${BUILD_NAME}+${BUILD_NUMBER}\`：
+
+          ### 定制改动
+          - **隐藏策略组开关**：代理页右上角更多菜单保留「显示隐藏策略组 / Show hidden groups」，并同步联动导航栏代理入口。
+          - **独立 Android 包名与名称**：包名 \`com.lumen.concord\`，应用名 \`Concord\`（可从旧版 Concord 直接覆盖升级，与官方 FlClash 共存）。
+
+          ### 其他变更
+          - 其余能力均与上游原生保持一致（含上游原生流量统计页与今日用量卡片、Tailscale 设置页、新版 Concord 核心与 UI 刷新）。
+          EOF
+
+      - name: Publish prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.apk.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Concord ${{ needs.apk.outputs.tag }}
+          body_path: release.md
+          files: ./dist/*
+          prerelease: true
+          make_latest: false
