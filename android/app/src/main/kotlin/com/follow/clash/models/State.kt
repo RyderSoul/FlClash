@@ -14,6 +14,8 @@ data class SharedState(
     val vpnOptions: VpnOptions? = null,
     // The Core's own setup params, handed on as Flutter wrote them.
     val setupParams: JsonObject? = null,
+    val suspendedText: String = "Suspended…",
+    val excludeSSIDs: List<String> = emptyList(),
 )
 
 data class RunObservation(val options: VpnOptions, val startedAt: Long)

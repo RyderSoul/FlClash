@@ -60,6 +60,8 @@ class SharedStateTest {
               "stopText": "Halt",
               "onlyStatisticsProxy": true,
               "showStopAction": false,
+              "suspendedText": "Paused…",
+              "excludeSSIDs": ["HomeWiFi", "Office"],
               "vpnOptions": {
                 "enable": true,
                 "port": 7890,
@@ -90,6 +92,8 @@ class SharedStateTest {
         assertEquals("Work", state.currentProfileName)
         assertEquals(true, state.onlyStatisticsProxy)
         assertEquals(false, state.showStopAction)
+        assertEquals("Paused…", state.suspendedText)
+        assertEquals(listOf("HomeWiFi", "Office"), state.excludeSSIDs)
         assertEquals(7890, state.vpnOptions?.port)
         assertEquals(
             AccessControlMode.REJECT_SELECTED,
@@ -110,6 +114,8 @@ class SharedStateTest {
         assertEquals("Stop", defaults.stopText)
         assertEquals(false, defaults.onlyStatisticsProxy)
         assertEquals(true, defaults.showStopAction)
+        assertEquals("Suspended…", defaults.suspendedText)
+        assertEquals(emptyList<String>(), defaults.excludeSSIDs)
         assertNull(defaults.vpnOptions)
         assertNull(defaults.setupParams)
     }

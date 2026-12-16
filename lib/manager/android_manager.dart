@@ -50,6 +50,10 @@ class _AndroidContainerState extends ConsumerState<AndroidManager>
         service?.syncState(next);
       }
     });
+    final initialSharedState = ref.read(sharedStateProvider);
+    if (initialSharedState.vpnOptions != null) {
+      unawaited(service?.syncState(initialSharedState));
+    }
     ref.listenManual(
       appSettingProvider.select((state) => state.trafficStatistics),
       (_, next) => _setUsageRecording(next),

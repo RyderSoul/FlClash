@@ -298,6 +298,8 @@ SharedState sharedState(Ref ref) {
     mitm: ref.watch(
       patchClashConfigProvider.select((config) => config.mitm.enable),
     ),
+    suspendedText: currentAppLocalizations.suspended,
+    excludeSSIDs: ref.watch(excludeSSIDsProvider),
   );
 }
 

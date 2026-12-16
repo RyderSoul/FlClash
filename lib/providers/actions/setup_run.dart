@@ -129,6 +129,14 @@ final class _AndroidRun extends _RunDispatch {
       return;
     }
     _ref.read(androidServiceViewProvider.notifier).display(next);
+    final latest = _setup._latestRunRequest;
+    if (latest != null && latest.running && latest.revision == next.owner) {
+      if (next.paused) {
+        latest.phase = _DispatchPhase.paused;
+      } else if (next.wanted && latest.phase == _DispatchPhase.paused) {
+        latest.phase = _DispatchPhase.sent;
+      }
+    }
     if (previous?.run != next.run) {
       _setup._clock.restoreStartTime(next.actual?.startedAt);
       _setup._clock.setRunning(next.run != null);
@@ -215,8 +223,11 @@ final class _AndroidRun extends _RunDispatch {
             !suspended && _setup._preparing != null) {
           return false;
         }
+        final servicePaused =
+            _ref.read(androidServiceViewProvider).last?.paused ?? false;
         if (suspended && run.phase == _DispatchPhase.paused) return false;
         if (!suspended &&
+            !servicePaused &&
             (run.phase == _DispatchPhase.start || run.phase is _VpnRestart)) {
           return !policy;
         }

@@ -11,6 +11,9 @@ object ServiceState {
     val isRunRequested: Boolean
         get() = machine.isRunRequested
 
+    val isPaused: Boolean
+        get() = machine.isPaused
+
     fun attachFlutterEngine(engine: FlutterEngine) =
         AndroidServiceStateHost.attachFlutterEngine(engine)
 
@@ -24,6 +27,10 @@ object ServiceState {
     fun handleStopAction() = machine.handleStopAction()
 
     fun handleBootCompleted() = machine.handleBootCompleted()
+
+    fun handleOnDemandSuspend(ssid: String) = machine.handleOnDemandSuspend(ssid)
+
+    fun handleOnDemandResume() = machine.handleOnDemandResume()
 
     fun handleBroadcast(action: BroadcastAction, extra: (String) -> Long?) =
         machine.handleBroadcast(action, extra)

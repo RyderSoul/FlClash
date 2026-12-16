@@ -350,6 +350,12 @@ private class FakeHost(
     val logs = mutableListOf<String>()
     val notificationParams = mutableListOf<NotificationParams>()
     val mitm = mutableListOf<Boolean>()
+    val standbySsids = mutableListOf<String?>()
+    val standbyEvents = mutableListOf<String>()
+    val watchUpdates = mutableListOf<Pair<Boolean, List<String>>>()
+    var standbyActive = false
+    var onEnterStandby: (() -> Unit)? = null
+    var onLeaveStandby: (() -> Unit)? = null
     val source = FakeSource()
     val spool = UsageSpool(createTempDirectory("spool").toFile(), source)
     var setupCalls = 0
@@ -402,6 +408,26 @@ private class FakeHost(
 
     override fun updateMitm(enabled: Boolean) {
         mitm += enabled
+    }
+
+    override fun updateStandbySsid(ssid: String?) {
+        standbySsids += ssid
+    }
+
+    override suspend fun enterStandby() {
+        standbyActive = true
+        standbyEvents += "enter"
+        onEnterStandby?.invoke()
+    }
+
+    override suspend fun leaveStandby() {
+        standbyActive = false
+        standbyEvents += "leave"
+        onLeaveStandby?.invoke()
+    }
+
+    override fun updateOnDemandWatch(active: Boolean, excludeSSIDs: List<String>) {
+        watchUpdates += active to excludeSSIDs
     }
 
     override fun loadSharedState(): SharedState {
@@ -3396,5 +3422,135 @@ class ServiceStateMachineTest {
             assertNull(result)
             host.assertDown()
         }
+    }
+
+    @Test
+    fun `pause enters standby before stopping VPN and resume leaves standby after VPN starts`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val events = mutableListOf<String>()
+        host.onEnterStandby = { events += "standby:enter" }
+        host.onLeaveStandby = { events += "standby:leave" }
+        host.service.beforeStart = { events += "vpn:start" }
+        host.system.beforeStopServices = { events += "vpn:stop" }
+        val wire = wire(host)
+        wire.call(
+            "syncState",
+            Gson().toJson(configuredState().copy(excludeSSIDs = listOf("HomeWiFi"))),
+        ).await()
+        wire.command("claim", 1).await()
+        wire.command("start", 1).await()
+        assertFalse(host.standbyActive)
+        assertEquals(true to listOf("HomeWiFi"), host.watchUpdates.last())
+
+        events.clear()
+        assertEquals(0L, wire.command("pause", 2, 1).await())
+        testScheduler.runCurrent()
+        assertTrue(host.standbyActive)
+        assertTrue(host.machine.isPaused)
+        assertEquals(listOf("standby:enter", "vpn:stop"), events)
+
+        events.clear()
+        host.machine.handleOnDemandResume().await()
+        assertFalse(host.standbyActive)
+        assertEquals(RunState.STARTED, host.machine.runState.value)
+        assertEquals(listOf("vpn:start", "standby:leave"), events)
+
+        host.machine.handleStopAction().await()
+        assertFalse(host.standbyActive)
+        assertEquals(false to listOf("HomeWiFi"), host.watchUpdates.last())
+    }
+
+    @Test
+    fun `detached paused run survives engine loss and resumes natively without UI prompts`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val app = FakeApp()
+        host.app = app
+        val wire = wire(host)
+        val old = requireNotNull(host.channel)
+        wire.call(
+            "syncState",
+            Gson().toJson(configuredState().copy(excludeSSIDs = listOf("HomeWiFi"))),
+        ).await()
+        wire.command("claim", 1).await()
+        wire.command("start", 1).await()
+        assertEquals(1, app.notifications)
+
+        assertTrue(host.machine.handleOnDemandSuspend("HomeWiFi").await())
+        testScheduler.runCurrent()
+        assertTrue(host.standbyActive)
+        assertTrue(host.machine.isPaused)
+        assertEquals("HomeWiFi", host.standbySsids.last())
+
+        old.detach()
+        testScheduler.runCurrent()
+        assertTrue(host.machine.isPaused)
+        assertTrue(host.machine.changes.value!!.wanted)
+        assertTrue(host.standbyActive)
+
+        host.machine.handleOnDemandResume().await()
+        assertEquals(RunState.STARTED, host.machine.runState.value)
+        assertFalse(host.standbyActive)
+        assertNull(host.standbySsids.last())
+        assertEquals(1, app.notifications)
+        assertEquals(2, host.system.listenerStarts)
+    }
+
+    @Test
+    fun `native resume retries transient background failures while keeping standby alive`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val wire = wire(host)
+        wire.call(
+            "syncState",
+            Gson().toJson(configuredState().copy(excludeSSIDs = listOf("HomeWiFi"))),
+        ).await()
+        wire.command("claim", 1).await()
+        wire.command("start", 1).await()
+        assertTrue(host.machine.handleOnDemandSuspend("HomeWiFi").await())
+        testScheduler.runCurrent()
+        assertTrue(host.standbyActive)
+
+        var attempts = 0
+        host.service.beforeStart = {
+            attempts++
+            host.service.failStart = attempts < 2
+        }
+        val resumed = host.machine.handleOnDemandResume()
+        testScheduler.advanceUntilIdle()
+        resumed.await()
+
+        assertEquals(2, attempts)
+        assertEquals(RunState.STARTED, host.machine.runState.value)
+        assertFalse(host.standbyActive)
+    }
+
+    @Test
+    fun `restore adopts a detached paused run without starting the tunnel`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val first = wire(host)
+        val old = requireNotNull(host.channel)
+        first.call(
+            "syncState",
+            Gson().toJson(configuredState().copy(excludeSSIDs = listOf("HomeWiFi"))),
+        ).await()
+        first.command("claim", 1).await()
+        first.command("start", 1).await()
+        assertEquals(0L, first.command("pause", 2, 1).await())
+        testScheduler.runCurrent()
+        old.detach()
+        testScheduler.runCurrent()
+        assertTrue(host.machine.isPaused)
+
+        val second = wire(host)
+        val restored = second.command("restore", 1, autoRun = false).await()
+        assertEquals(0L, restored)
+        assertTrue(host.machine.isPaused)
+        assertTrue(host.machine.changes.value!!.wanted)
+        assertTrue(host.standbyActive)
+        assertEquals(1, host.system.listenerStarts)
+
+        host.machine.handleStopAction().await()
+        assertFalse(host.machine.isPaused)
+        assertFalse(host.standbyActive)
+        host.assertDown()
     }
 }

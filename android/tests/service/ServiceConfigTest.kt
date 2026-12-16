@@ -16,6 +16,18 @@ class ServiceConfigTest {
         assertEquals("STOP", defaults.stopText)
         assertEquals(false, defaults.onlyStatisticsProxy)
         assertEquals(true, defaults.showStopAction)
+        assertEquals("Suspended…", defaults.suspendedText)
+    }
+
+    @Test
+    fun `standby ssid and content label follow updates`() = runTest {
+        ServiceConfig.updateStandbySsid("HomeWiFi")
+        assertEquals("HomeWiFi", ServiceConfig.standbySsid.value)
+        assertEquals("Suspended · HomeWiFi", formatStandbyContent("Suspended…", "HomeWiFi"))
+        assertEquals("挂起中", formatStandbyContent("挂起中…", null))
+
+        ServiceConfig.updateStandbySsid(null)
+        assertEquals(null, ServiceConfig.standbySsid.value)
     }
 
     @Test

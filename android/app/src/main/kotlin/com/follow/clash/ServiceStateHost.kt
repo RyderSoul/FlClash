@@ -30,6 +30,15 @@ internal interface ServiceStateHost {
 
     fun updateMitm(enabled: Boolean)
 
+    fun updateStandbySsid(ssid: String?) {}
+
+    suspend fun enterStandby() {}
+
+    suspend fun leaveStandby() {}
+
+    // Must never re-enter ServiceStateMachine synchronously.
+    fun updateOnDemandWatch(active: Boolean, excludeSSIDs: List<String>) {}
+
     fun loadSharedState(): SharedState
 
     fun isVpnPermissionGranted(): Boolean
@@ -109,6 +118,15 @@ internal object AndroidServiceStateHost : ServiceStateHost {
         ServiceConfig.updateNotificationParams(params)
 
     override fun updateMitm(enabled: Boolean) = ServiceConfig.updateMitm(enabled)
+
+    override fun updateStandbySsid(ssid: String?) = ServiceConfig.updateStandbySsid(ssid)
+
+    override suspend fun enterStandby() = StandbyController.enter()
+
+    override suspend fun leaveStandby() = StandbyController.leave()
+
+    override fun updateOnDemandWatch(active: Boolean, excludeSSIDs: List<String>) =
+        NativeOnDemandWatcher.update(active, excludeSSIDs)
 
     override fun loadSharedState(): SharedState = GlobalState.application.sharedState
 

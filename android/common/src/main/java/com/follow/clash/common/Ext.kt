@@ -95,15 +95,37 @@ fun Context.ensureNotificationChannel() {
     )
 }
 
-fun Service.startForeground(notification: Notification) {
+fun Context.ensureStandbyNotificationChannel() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+        return
+    }
+    val manager = getSystemService(NotificationManager::class.java) ?: return
+    if (manager.getNotificationChannel(GlobalState.STANDBY_NOTIFICATION_CHANNEL) != null) {
+        return
+    }
+    manager.createNotificationChannel(
+        NotificationChannel(
+            GlobalState.STANDBY_NOTIFICATION_CHANNEL,
+            getString(R.string.standby_channel_name),
+            NotificationManager.IMPORTANCE_MIN,
+        ).apply {
+            setShowBadge(false)
+        },
+    )
+}
+
+fun Service.startForeground(
+    notification: Notification,
+    id: Int = GlobalState.NOTIFICATION_ID,
+) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
         startForeground(
-            GlobalState.NOTIFICATION_ID,
+            id,
             notification,
             FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
     } else {
-        startForeground(GlobalState.NOTIFICATION_ID, notification)
+        startForeground(id, notification)
     }
 }
 

@@ -176,6 +176,8 @@ abstract class SharedState with _$SharedState {
     required bool onlyStatisticsProxy,
     @Default(true) bool showStopAction,
     @Default(false) bool mitm,
+    @Default('Suspended…') String suspendedText,
+    @Default([]) List<String> excludeSSIDs,
   }) = _SharedState;
 
   factory SharedState.fromJson(Map<String, Object?> json) =>

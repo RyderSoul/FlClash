@@ -3142,6 +3142,32 @@ void main() {
         );
       }
 
+      test('native standby pause and resume observations keep Flutter phase '
+          'in sync without redundant commands', () async {
+        await setup.setRunning(true);
+        final before = names();
+
+        observations.actual = null;
+        await observations.emit(paused: true);
+        await pumpEventQueue();
+        expect(scoped.read(servicePausedProvider), isTrue);
+        network('Office');
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        expect(names(), before);
+
+        observations.serial++;
+        observations.actual = {
+          'options': (await scoped.read(vpnOptionsProvider.future)).toJson(),
+          'startedAt': DateTime.utc(2026, 1, 1).millisecondsSinceEpoch,
+        };
+        await observations.emit();
+        await pumpEventQueue();
+        expect(scoped.read(servicePausedProvider), isFalse);
+        network('Home');
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        expect(names(), before);
+      });
+
       Future<VpnOptions> changeTarget(VpnOptions value) async {
         options = Completer()..complete(value);
         scoped.invalidate(vpnOptionsProvider);

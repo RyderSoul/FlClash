@@ -183,6 +183,7 @@ void main() {
     await pumpAndroidManager(tester);
     expect(store.getString('sharedState'), isNull);
 
+    container.read(excludeSSIDsProvider.notifier).value = const ['HomeWiFi'];
     container.read(patchClashConfigProvider.notifier).value =
         const PatchClashConfig(testUrl: 'http://shared.test');
     await tester.pump();
@@ -195,6 +196,8 @@ void main() {
       json.decode(raw!) as Map<String, Object?>,
     );
     expect(restored.onlyStatisticsProxy, isFalse);
+    expect(restored.excludeSSIDs, ['HomeWiFi']);
+    expect(restored.suspendedText, currentAppLocalizations.suspended);
     expect(tester.takeException(), null);
 
     await tester.pumpWidget(const SizedBox.shrink());
