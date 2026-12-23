@@ -7,9 +7,6 @@ part of '../state.dart';
 // **************************************************************************
 
 _SharedState _$SharedStateFromJson(Map<String, dynamic> json) => _SharedState(
-  setupParams: SetupParams.fromJson(
-    json['setupParams'] as Map<String, dynamic>,
-  ),
   vpnOptions: json['vpnOptions'] == null
       ? null
       : VpnOptions.fromJson(json['vpnOptions'] as Map<String, dynamic>),
@@ -26,11 +23,12 @@ _SharedState _$SharedStateFromJson(Map<String, dynamic> json) => _SharedState(
           ?.map((e) => e as String)
           .toList() ??
       const [],
+  externalController: json['externalController'] as String? ?? '',
+  externalControllerCors: json['externalControllerCors'] as bool? ?? false,
 );
 
 Map<String, dynamic> _$SharedStateToJson(_SharedState instance) =>
     <String, dynamic>{
-      'setupParams': instance.setupParams,
       'vpnOptions': instance.vpnOptions,
       'stopTip': instance.stopTip,
       'startTip': instance.startTip,
@@ -41,4 +39,6 @@ Map<String, dynamic> _$SharedStateToJson(_SharedState instance) =>
       'mitm': instance.mitm,
       'suspendedText': instance.suspendedText,
       'excludeSSIDs': instance.excludeSSIDs,
+      'externalController': instance.externalController,
+      'externalControllerCors': instance.externalControllerCors,
     };

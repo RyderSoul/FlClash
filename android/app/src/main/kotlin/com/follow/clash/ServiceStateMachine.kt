@@ -6,10 +6,10 @@ import com.follow.clash.common.RunIntentArbiter
 import com.follow.clash.common.runIdOf
 import com.follow.clash.models.RunObservation
 import com.follow.clash.models.SharedState
+import com.follow.clash.models.StoredState
 import com.follow.clash.plugins.ServiceChannel
 import com.follow.clash.service.models.NotificationParams
 import com.follow.clash.service.models.VpnOptions
-import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private typealias OpenRun = suspend (RunRequest, VpnOptions, StartKind, SharedState?) -> Unit
+private typealias OpenRun = suspend (RunRequest, VpnOptions, StartKind, StoredState?) -> Unit
 
 /**
  * Callers request a transition; the newest request always wins. No step assigns [runState]:
@@ -33,15 +33,17 @@ internal class ServiceStateMachine(
     private val host: ServiceStateHost,
     resumeBackoffMillis: List<Long> = OnDemandCoordinator.DEFAULT_RESUME_BACKOFF_MILLIS,
 ) {
+    val spool: UsageSpool get() = host.spool
     private val arbiter = RunIntentArbiter()
     private var intent = 0L
     private var outstanding = 0
-    private var failure: StartFailure? = null
+    private var failure: ServiceFailure? = null
     private var sequence = 0L
     private val publications = MutableStateFlow<Observation?>(null)
     val changes = publications.asStateFlow()
 
     private val mutableRunState = MutableStateFlow(RunState.STOPPED)
+    private val mutableTileState = MutableStateFlow(TileState.INACTIVE)
     private val transitionLock = Mutex()
     private val startPreparationLock = Mutex()
     private val sharedStateLock = Any()
@@ -67,6 +69,8 @@ internal class ServiceStateMachine(
     private val onDemand = OnDemandCoordinator(host, resumeBackoffMillis)
 
     val runState = mutableRunState.asStateFlow()
+
+    val tileState = mutableTileState.asStateFlow()
 
     val isRunRequested: Boolean
         get() = arbiter.isRunningRequested
@@ -226,9 +230,13 @@ internal class ServiceStateMachine(
         BroadcastAction.VPN_REVOKED -> runIdOf(extra)?.let { handleRevoke(it) } ?: CompletableDeferred(Unit)
     }
 
-    private fun handleRevoke(run: RunId): Deferred<Unit> {
+    fun handleTunFault(run: RunId, reason: String) = handleRevoke(run, ServiceFailure.Tun(reason))
+
+    private fun handleRevoke(run: RunId, fault: ServiceFailure.Tun? = null): Deferred<Unit> {
         val (stopped, binding) = synchronized(runLock) {
-            val revoked = runtime?.takeIf { it.run == run } ?: return CompletableDeferred(Unit)
+            // The system revokes and detaches the tunnel before broadcasting. A Core fault still has its run.
+            val candidate = if (fault == null) runtime else liveRuntime()
+            val revoked = candidate?.takeIf { it.run == run } ?: return CompletableDeferred(Unit)
             runtime = null
             settleStopped(revoked.satisfiedBy) to runner.bindingIdentity
         }
@@ -240,9 +248,9 @@ internal class ServiceStateMachine(
                 }
                 publish()
             }
-            if (stopped != null) {
-                host.showToast(sharedState.stopTip)
-                notifyStopped(stopped)
+            if (stopped != null && isCurrent(stopped)) {
+                if (fault == null) host.showToast(sharedState.stopTip)
+                notifyStopped(stopped, fault)
             }
         }
     }
@@ -418,11 +426,7 @@ internal class ServiceStateMachine(
         return work
     }
 
-    fun finish(
-        channel: ServiceChannel,
-        revision: Int,
-        deliver: Boolean,
-    ): Deferred<Unit> {
+    fun finish(channel: ServiceChannel, revision: Int, deliver: Boolean): Deferred<Unit> {
         return synchronized(runLock) {
             val cmd = currentCommand()
             if (cmd?.channel !== channel || cmd.revision != revision ||
@@ -442,7 +446,6 @@ internal class ServiceStateMachine(
     }
 
     private fun liveRuntime() = runtime?.takeIf { it.satisfiedBy != null && runner.holds(it.run) }
-
 
     fun applySharedState(state: SharedState) {
         synchronized(sharedStateLock) {
@@ -488,13 +491,13 @@ internal class ServiceStateMachine(
     private suspend fun startFromPreferences(request: RunRequest, open: OpenRun) {
         if (!isCurrent(request)) return abandon(request)
         val state = try {
-            restoreSharedState(host.loadSharedState())
+            host.loadStoredState().let { stored -> stored.copy(shared = restoreSharedState(stored.shared)) }
         } catch (error: Exception) {
             host.log("Unable to restore service state: $error")
             return abandon(request)
         }
-        val options = state.vpnOptions
-        if (state.setupParams == null || options == null) {
+        val options = state.shared.vpnOptions
+        if (options == null) {
             host.showToast(MISSING_CONFIG_MESSAGE)
             abandon(request)
             return
@@ -503,7 +506,7 @@ internal class ServiceStateMachine(
     }
 
     private suspend fun boot(
-        request: RunRequest, options: VpnOptions, kind: StartKind, state: SharedState?,
+        request: RunRequest, options: VpnOptions, kind: StartKind, state: StoredState?,
     ) {
         if (options.enable && !host.isVpnPermissionGranted()) return abandon(request)
         if (state != null && !setupCore(request, state)) return abandon(request)
@@ -511,7 +514,7 @@ internal class ServiceStateMachine(
     }
 
     private suspend fun ordinary(
-        request: RunRequest, options: VpnOptions, kind: StartKind, state: SharedState?,
+        request: RunRequest, options: VpnOptions, kind: StartKind, state: StoredState?,
     ) {
         if (state != null && !setupCore(request, state)) return abandon(request)
         if (!isCurrent(request)) return abandon(request)
@@ -521,7 +524,7 @@ internal class ServiceStateMachine(
             if (!isCurrent(request)) return@withLock abandon(request)
             if (!prepareVpn(request, ServiceMode.of(options))) {
                 if (host.app() == null && isCurrent(request)) host.showToast(VPN_PERMISSION_MESSAGE)
-                return@withLock abandon(request, StartFailure.VPN_PERMISSION)
+                return@withLock abandon(request, ServiceFailure.VpnPermission)
             }
             runStart(request, options, kind)
         }
@@ -532,7 +535,7 @@ internal class ServiceStateMachine(
         host.updateMitm(sharedState.mitm)
     }
 
-    private suspend fun setupCore(request: RunRequest, state: SharedState): Boolean =
+    private suspend fun setupCore(request: RunRequest, state: StoredState): Boolean =
         onDemand.setupCore(state) { transitionLock.withLock { isCurrent(request) } }
 
     private suspend fun start(
@@ -540,33 +543,30 @@ internal class ServiceStateMachine(
         options: VpnOptions,
         kind: StartKind,
         open: OpenRun,
-        state: SharedState? = null,
+        state: StoredState? = null,
     ) = try {
         open(request, options, kind, state)
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
         host.log("Unable to process service start request: $error")
-        abandon(request, StartFailure.SERVICE)
+        abandon(request, ServiceFailure.Start)
     }
 
-    private suspend fun abandon(request: RunRequest, failure: StartFailure? = null) {
+    private suspend fun abandon(request: RunRequest, failure: ServiceFailure? = null) {
         val stopped = settleStopped(request)
         reconcileStopped()
         if (stopped == null) return
-        if (failure == StartFailure.SERVICE && host.channel() == null) host.showToast(START_FAILED_MESSAGE)
+        if (failure == ServiceFailure.Start && host.channel() == null) host.showToast(START_FAILED_MESSAGE)
         notifyStopped(stopped, failure)
     }
 
     private suspend fun runStart(request: RunRequest, options: VpnOptions, kind: StartKind) {
-        if (!runStartAttempt(request, options, kind)) abandon(request, StartFailure.SERVICE)
+        if (!runStartAttempt(request, options, kind)) abandon(request, ServiceFailure.Start)
     }
 
     private suspend fun runStartAttempt(
-        request: RunRequest,
-        options: VpnOptions,
-        kind: StartKind,
-        keepStandbyOnFailure: Boolean = false,
+        request: RunRequest, options: VpnOptions, kind: StartKind, keepStandbyOnFailure: Boolean = false,
     ): Boolean = transitionLock.withLock {
         val started = isCurrent(request) && transitioning(RunState.STARTING) {
             if (runner.bindingIdentity != null && !runner.isInStandby &&
@@ -583,9 +583,7 @@ internal class ServiceStateMachine(
     }
 
     private suspend fun startRun(
-        request: RunRequest,
-        options: VpnOptions,
-        keepStandbyOnFailure: Boolean = false,
+        request: RunRequest, options: VpnOptions, keepStandbyOnFailure: Boolean = false,
     ): Boolean {
         if (!isCurrent(request)) return false
         val startedAt = System.currentTimeMillis()
@@ -679,6 +677,7 @@ internal class ServiceStateMachine(
         val failure: String?,
         val failedOperation: Int?,
         val failedControl: Int?,
+        val failureMessage: String?,
     )
 
     fun refresh() = synchronized(runLock) { publish() }
@@ -718,8 +717,10 @@ internal class ServiceStateMachine(
             ++sequence, intent, current.running || paused, paused,
             state == RunState.STARTED || idle, live?.run, live?.observation, owner,
             problem?.code, problem?.let { command?.revision }, problem?.let { command?.control },
+            (problem as? ServiceFailure.Tun)?.message,
         )
         mutableRunState.value = state
+        mutableTileState.value = tileStateOf(transition, runtime, current.running)
         syncOnDemandWatch()
     }
 
@@ -766,13 +767,14 @@ internal class ServiceStateMachine(
         stopped
     }
 
-    private fun notifyStopped(stopped: RunRequest, failure: StartFailure? = null) {
-        synchronized(runLock) {
-            if (failure != null && isCurrent(stopped)) {
-                this.failure = failure
-                publish()
-            }
+    private fun notifyStopped(stopped: RunRequest, failure: ServiceFailure? = null) {
+        val unpublished = synchronized(runLock) {
+            if (failure == null || !isCurrent(stopped)) return@synchronized null
+            this.failure = failure
+            publish()
+            failure.takeIf { publications.value?.failure == null }
         }
+        if (unpublished is ServiceFailure.Tun) host.showToast(unpublished.message)
         host.notifyStopped { isCurrent(stopped) }
     }
 
@@ -780,19 +782,8 @@ internal class ServiceStateMachine(
 
     internal companion object {
         /** The `core.init` params of the Core protocol; the key spelling is its contract. */
-        fun initParams(homeDirPath: String, sdkInt: Int): String = Gson().toJson(
-            mapOf(
-                "home" to homeDirPath,
-                "sdkInt" to sdkInt,
-            ),
-        )
+        fun initParams(homeDirPath: String, sdkInt: Int): String = initParamsJson(homeDirPath, sdkInt)
 
-        fun notificationParams(state: SharedState): NotificationParams = NotificationParams(
-            title = state.currentProfileName,
-            stopText = state.stopText,
-            onlyStatisticsProxy = state.onlyStatisticsProxy,
-            showStopAction = state.showStopAction,
-            suspendedText = state.suspendedText,
-        )
+        fun notificationParams(state: SharedState): NotificationParams = notificationParamsOf(state)
     }
 }

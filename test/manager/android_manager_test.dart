@@ -185,7 +185,7 @@ void main() {
 
     container.read(excludeSSIDsProvider.notifier).value = const ['HomeWiFi'];
     container.read(patchClashConfigProvider.notifier).value =
-        const PatchClashConfig(testUrl: 'http://shared.test');
+        const PatchClashConfig(externalControllerCors: false);
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
@@ -198,6 +198,7 @@ void main() {
     expect(restored.onlyStatisticsProxy, isFalse);
     expect(restored.excludeSSIDs, ['HomeWiFi']);
     expect(restored.suspendedText, currentAppLocalizations.suspended);
+    expect(restored.externalControllerCors, isFalse);
     expect(tester.takeException(), null);
 
     await tester.pumpWidget(const SizedBox.shrink());
