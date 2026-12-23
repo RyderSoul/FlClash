@@ -35,6 +35,30 @@ final class ReleaseVersion implements Comparable<ReleaseVersion> {
 
   bool get isPrerelease => prerelease.isNotEmpty;
 
+  bool get isStableCustom => switch (prerelease) {
+    ['custom', final number] => _numeric.hasMatch(number),
+    _ => false,
+  };
+
+  bool get isCustom =>
+      isStableCustom ||
+      switch (prerelease) {
+        ['pre', final preCustom, final number] =>
+          _preCustom.hasMatch(preCustom) && _numeric.hasMatch(number),
+        _ => false,
+      };
+
+  List<String> get _basePrerelease => switch (prerelease) {
+    ['custom', final number] when _numeric.hasMatch(number) => const [],
+    ['pre', final preCustom, final number]
+        when _preCustom.hasMatch(preCustom) && _numeric.hasMatch(number) =>
+      ['pre', preCustom.substring(0, preCustom.length - '-custom'.length)],
+    _ => prerelease,
+  };
+
+  BigInt? get _customRevision =>
+      isCustom ? BigInt.parse(prerelease.last) : null;
+
   /// The `-rs.N` tags of the Concord preview stay on GitHub, and semver ranks
   /// them above `-pre.N`, so only the forms the release workflow tags count.
   bool get isPublished => switch (prerelease) {
@@ -57,14 +81,25 @@ final class ReleaseVersion implements Comparable<ReleaseVersion> {
     ]) {
       if (a != b) return a.compareTo(b);
     }
-    if (prerelease.isEmpty || other.prerelease.isEmpty) {
-      return other.prerelease.length.sign - prerelease.length.sign;
-    }
-    for (var i = 0; i < prerelease.length && i < other.prerelease.length; i++) {
-      final order = _compareIdentifier(prerelease[i], other.prerelease[i]);
+    final selfPre = _basePrerelease;
+    final otherPre = other._basePrerelease;
+    if (selfPre.isEmpty || otherPre.isEmpty) {
+      final order = otherPre.length.sign - selfPre.length.sign;
+      if (order != 0) return order;
+    } else {
+      for (var i = 0; i < selfPre.length && i < otherPre.length; i++) {
+        final order = _compareIdentifier(selfPre[i], otherPre[i]);
+        if (order != 0) return order;
+      }
+      final order = selfPre.length.compareTo(otherPre.length);
       if (order != 0) return order;
     }
-    return prerelease.length.compareTo(other.prerelease.length);
+    return switch ((_customRevision, other._customRevision)) {
+      (null, null) => 0,
+      (null, _?) => -1,
+      (_?, null) => 1,
+      (final a?, final b?) => a.compareTo(b),
+    };
   }
 
   bool operator >(ReleaseVersion other) => compareTo(other) > 0;
@@ -80,6 +115,7 @@ final class ReleaseVersion implements Comparable<ReleaseVersion> {
 }
 
 final _numeric = RegExp(r'^\d+$');
+final _preCustom = RegExp(r'^\d+-custom$');
 
 int _compareIdentifier(String a, String b) {
   final numberA = _numeric.hasMatch(a) ? BigInt.parse(a) : null;
@@ -97,6 +133,19 @@ List<String> releaseTagsNewestFirst(Iterable<String> tags) {
     for (final tag in tags)
       if (ReleaseVersion.tryParse(tag) case final version?
           when version.isPublished)
+        (tag: tag, version: version),
+  ]..sort((a, b) => b.version.compareTo(a.version));
+  return [for (final entry in versions) entry.tag];
+}
+
+List<String> customReleaseTagsNewestFirst(
+  Iterable<String> tags, {
+  bool stableOnly = false,
+}) {
+  final versions = [
+    for (final tag in tags)
+      if (ReleaseVersion.tryParse(tag) case final version?
+          when version.isCustom && (!stableOnly || version.isStableCustom))
         (tag: tag, version: version),
   ]..sort((a, b) => b.version.compareTo(a.version));
   return [for (final entry in versions) entry.tag];

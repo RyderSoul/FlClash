@@ -95,6 +95,8 @@ App? get apkInstaller => resolveApkInstaller();
 
 const _builtReleaseTag = String.fromEnvironment('RELEASE_TAG');
 
+bool get isCustomReleaseBuild => isCustomReleaseTag(_builtReleaseTag);
+
 /// A prerelease build carries only `X.Y.Z` as its version name, so the tag
 /// tool/package.dart writes into env.json is what tells it apart.
 ReleaseVersion installedReleaseVersion(

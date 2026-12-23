@@ -2,6 +2,8 @@
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 
+import 'release_version.dart';
+
 const releaseFilePrefix = 'FlClash';
 
 /// The Core executable beside the app, without the platform's extension.
@@ -96,7 +98,15 @@ SelfUpdateAsset? selfUpdateAssetFor(Abi abi, {required bool replaceable}) {
   };
 }
 
+bool isCustomReleaseTag(String tag) =>
+    ReleaseVersion.tryParse(tag)?.isCustom ?? false;
+
 String updateAssetName(String tag, SelfUpdateAsset asset) {
+  if (isCustomReleaseTag(tag) &&
+      asset.os == ReleaseOs.android &&
+      asset.arch == ReleaseArch.arm64) {
+    return 'Concord-${releaseVersionOfTag(tag)}-android-arm64-v8a.apk';
+  }
   return releaseAssetName(
     version: releaseVersionOfTag(tag),
     os: asset.os,
@@ -109,9 +119,10 @@ String updateAssetName(String tag, SelfUpdateAsset asset) {
 /// False for a tag such as `nightly`, `v1.2.0-beta-1` or a stable rebuild
 /// `v1.2.0+1`, which no release file can be named after.
 bool namesReleaseFiles(String tag) =>
-    _version.hasMatch(releaseVersionOfTag(tag));
+    _version.hasMatch(releaseVersionOfTag(tag)) || isCustomReleaseTag(tag);
 
 String updateChecksumsName(String tag) {
+  if (isCustomReleaseTag(tag)) return 'SHA256SUMS';
   return releaseChecksumsName(releaseVersionOfTag(tag));
 }
 
@@ -120,8 +131,9 @@ final _checksumLine = RegExp(r'^([0-9a-fA-F]{64}) [ *](.+)$');
 String? releaseChecksum(String sums, String name) {
   for (final line in const LineSplitter().convert(sums)) {
     final match = _checksumLine.firstMatch(line.trim());
-    if (match != null && match[2] == name) {
-      return match[1]!.toLowerCase();
+    final entry = match?[2];
+    if (entry != null && (entry == name || entry == './$name')) {
+      return match![1]!.toLowerCase();
     }
   }
   return null;

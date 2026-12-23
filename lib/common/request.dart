@@ -111,14 +111,30 @@ class Request {
   Future<Map<String, dynamic>?> checkForUpdate(
     UpdateChannel channel, {
     required String installedVersion,
+    String? builtTag,
+    bool? customOnly,
   }) async {
-    final release = await newestRelease(channel);
+    final installed = builtTag == null
+        ? installedReleaseVersion(installedVersion)
+        : installedReleaseVersion(installedVersion, builtTag: builtTag);
+    final release = await newestRelease(
+      channel,
+      customOnly: customOnly ?? (isCustomReleaseBuild || installed.isCustom),
+    );
     final remote = ReleaseVersion.tryParse(release['tag_name'] as String);
-    final installed = installedReleaseVersion(installedVersion);
     return remote != null && remote > installed ? release : null;
   }
 
-  Future<Map<String, dynamic>> newestRelease(UpdateChannel channel) {
+  Future<Map<String, dynamic>> newestRelease(
+    UpdateChannel channel, {
+    bool? customOnly,
+  }) {
+    if (customOnly ?? isCustomReleaseBuild) {
+      return newestOfAllReleases(
+        customOnly: true,
+        stableCustomOnly: channel == UpdateChannel.stable,
+      );
+    }
     return switch (channel) {
       UpdateChannel.stable => latestRelease(),
       UpdateChannel.pre => newestOfAllReleases(),
@@ -128,7 +144,10 @@ class Request {
   /// `releases/latest` never names a prerelease, so this reads the list. The
   /// feed answers without the hourly API quota but carries no release body,
   /// and holds only GitHub's ten newest entries, so each can be probed.
-  Future<Map<String, dynamic>> newestOfAllReleases() async {
+  Future<Map<String, dynamic>> newestOfAllReleases({
+    bool customOnly = false,
+    bool stableCustomOnly = false,
+  }) async {
     try {
       for (var page = 1; page <= _releasePages; page++) {
         final response = await dio.get<List<dynamic>>(
@@ -142,7 +161,11 @@ class Request {
             if (release case {'draft': false, 'tag_name': final String tag})
               tag: release as Map<String, dynamic>,
         };
-        for (final tag in _candidates(releases.keys)) {
+        for (final tag in _candidates(
+          releases.keys,
+          customOnly: customOnly,
+          stableCustomOnly: stableCustomOnly,
+        )) {
           if (releases[tag] case {
             'assets': final List<dynamic> assets,
           } when _namesChecksums(assets, tag)) {
@@ -164,14 +187,26 @@ class Request {
       'https://github.com/$repository/releases.atom',
       options: Options(responseType: ResponseType.plain),
     );
-    for (final tag in _candidates(releaseTagsOfFeed(response.data ?? ''))) {
+    for (final tag in _candidates(
+      releaseTagsOfFeed(response.data ?? ''),
+      customOnly: customOnly,
+      stableCustomOnly: stableCustomOnly,
+    )) {
       if (await _hasChecksums(tag)) return {'tag_name': tag};
     }
     throw const FormatException('No release in the feed');
   }
 
-  Iterable<String> _candidates(Iterable<String> tags) =>
-      releaseTagsNewestFirst(tags).where(namesReleaseFiles);
+  Iterable<String> _candidates(
+    Iterable<String> tags, {
+    bool customOnly = false,
+    bool stableCustomOnly = false,
+  }) {
+    final ordered = customOnly
+        ? customReleaseTagsNewestFirst(tags, stableOnly: stableCustomOnly)
+        : releaseTagsNewestFirst(tags);
+    return ordered.where(namesReleaseFiles);
+  }
 
   bool _namesChecksums(List<dynamic> assets, String tag) {
     final name = updateChecksumsName(tag);
