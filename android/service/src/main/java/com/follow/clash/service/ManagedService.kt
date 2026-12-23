@@ -16,6 +16,9 @@ interface ManagedService {
     /** The Core is handed the run's tunnel only if [admitted] still says so at that moment. */
     fun start(run: RunId, options: VpnOptions, admitted: () -> Boolean)
 
+    /** Releases any tunnel while keeping the foreground service alive for background resume. */
+    fun standby()
+
     /** False once the service has ended [run], whether or not anyone has heard of it. */
     fun holds(run: RunId): Boolean
 

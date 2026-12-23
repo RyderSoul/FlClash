@@ -316,4 +316,23 @@ void main() {
 
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('re-reads the SSID when the app returns to the foreground', (
+    tester,
+  ) async {
+    var ssid = 'Home';
+    await pumpManager(tester, readSsid: () async => ssid);
+
+    connectivity.add(_wifi);
+    await tester.pumpAndSettle();
+    expect(currentSsid(), 'Home');
+
+    container.read(appVisibleProvider.notifier).shown = false;
+    await tester.pump();
+    ssid = 'Office';
+    container.read(appVisibleProvider.notifier).shown = true;
+    await tester.pumpAndSettle();
+
+    expect(currentSsid(), 'Office');
+  });
 }

@@ -49,6 +49,9 @@ internal class ServiceRunner(
         // Stays set: Android may reconnect the same connection with a service that has no run.
         @Volatile
         var lost = false
+
+        @Volatile
+        var standby = false
     }
 
     @Volatile
@@ -57,14 +60,34 @@ internal class ServiceRunner(
 
     val bindingIdentity: Any? get() = bound
 
+    val isInStandby: Boolean
+        get() = bound?.takeUnless { it.lost }?.standby == true
+
     suspend fun retire() {
         if (bound?.lost == true) release() else stop()
+    }
+
+    suspend fun enterStandby(mode: ServiceMode): Boolean {
+        val reusable = bound?.takeUnless { it.lost || it.mode != mode }
+        val retired = bound.takeIf { reusable == null }?.also { bound = null }
+        val owner = reusable ?: bindFor(mode, retired) ?: return false
+        return runCatching {
+            val service = requireNotNull(owner.binding).service()
+            check(!owner.lost) { "Standby service disconnected" }
+            service.standby()
+            system.stopListener()
+            owner.standby = true
+        }.onFailure { error ->
+            log("Unable to enter standby service: $error")
+            release()
+        }.isSuccess
     }
 
     suspend fun start(
         options: VpnOptions,
         admitted: () -> Boolean,
         commit: (RunId) -> Boolean,
+        keepStandbyOnFailure: Boolean = false,
     ): Boolean {
         val mode = ServiceMode.of(options)
         val reusable = bound?.takeUnless { it.lost || it.mode != mode }
@@ -78,9 +101,19 @@ internal class ServiceRunner(
             service.start(run, options, wanted)
             system.startListener().getOrThrow()
             check(commit(run)) { "The run ended before its commit" }
+            owner.standby = false
         }.onFailure { error ->
             log("Unable to start background service: $error")
-            owner.binding?.connectedService()?.let { service ->
+            val connected = owner.binding?.connectedService()
+            if (keepStandbyOnFailure && !owner.lost && connected != null) {
+                val kept = runCatching {
+                    connected.standby()
+                    system.stopListener()
+                    owner.standby = true
+                }.isSuccess
+                if (kept) return@onFailure
+            }
+            connected?.let { service ->
                 runCatching(service::stop).onFailure {
                     log("Unable to clean up failed background service start: $it")
                 }

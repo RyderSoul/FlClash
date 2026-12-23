@@ -49,4 +49,40 @@ class AppPluginHelpersTest {
         assertFalse(AppPermissionBridge.isPermissionGranted(intArrayOf(PackageManager.PERMISSION_DENIED)))
         assertFalse(AppPermissionBridge.isPermissionGranted(intArrayOf()))
     }
+
+    @Test
+    fun shouldSkipNotificationPromptAvoidsBackgroundAndRepeatPrompts() {
+        assertFalse(
+            AppPermissionBridge.shouldSkipNotificationPrompt(
+                permissionGranted = false,
+                sessionSkipped = false,
+                promptedBefore = false,
+                activityForeground = true,
+            ),
+        )
+        assertTrue(
+            AppPermissionBridge.shouldSkipNotificationPrompt(
+                permissionGranted = false,
+                sessionSkipped = false,
+                promptedBefore = false,
+                activityForeground = false,
+            ),
+        )
+        assertTrue(
+            AppPermissionBridge.shouldSkipNotificationPrompt(
+                permissionGranted = false,
+                sessionSkipped = false,
+                promptedBefore = true,
+                activityForeground = true,
+            ),
+        )
+        assertTrue(
+            AppPermissionBridge.shouldSkipNotificationPrompt(
+                permissionGranted = true,
+                sessionSkipped = false,
+                promptedBefore = false,
+                activityForeground = true,
+            ),
+        )
+    }
 }

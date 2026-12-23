@@ -118,4 +118,44 @@ class ManagedRunsTest {
         assertTrue(error is IllegalStateException)
         assertEquals(listOf("modules up", "modules down", "discard"), resources.events)
     }
+
+    @Test
+    fun `standby detaches the tunnel while keeping modules up across resume`() {
+        start(1)
+        runs.standby()
+        assertFalse(runs.holds(RunId(1, 1)))
+
+        start(2)
+        assertTrue(runs.holds(RunId(1, 2)))
+        assertEquals(listOf("modules up", "attach", "detach", "attach"), resources.events)
+    }
+
+    @Test
+    fun `a failed resume from standby keeps modules up in standby`() {
+        start(1)
+        runs.standby()
+        resources.failAttach = true
+
+        val error = runCatching { start(2) }.exceptionOrNull()
+        assertTrue(error is IllegalStateException)
+        assertFalse(runs.holds(RunId(1, 2)))
+        assertEquals(listOf("modules up", "attach", "detach", "attach", "detach"), resources.events)
+
+        resources.failAttach = false
+        start(3)
+        assertTrue(runs.holds(RunId(1, 3)))
+        assertEquals(
+            listOf("modules up", "attach", "detach", "attach", "detach", "attach"),
+            resources.events,
+        )
+    }
+
+    @Test
+    fun `standby from idle starts modules without a tunnel and end stops them`() {
+        runs.standby()
+        assertEquals(listOf("modules up"), resources.events)
+
+        assertNull(runs.end())
+        assertEquals(listOf("modules up", "modules down"), resources.events)
+    }
 }

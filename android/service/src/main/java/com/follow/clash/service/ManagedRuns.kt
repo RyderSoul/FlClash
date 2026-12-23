@@ -24,23 +24,29 @@ interface Tunnel {
 /** [end] invalidates the run at once, never waiting for a start in flight, and releases only what it took. */
 class ManagedRuns(private val resources: RunResources) {
     private class Run(val id: RunId) {
-        var modules = false
         var tunnel: Tunnel? = null
     }
 
     private val lock = Any()
     private val current = AtomicReference<Run?>()
     private var opened: Run? = null
+    private var modulesStarted = false
+    private var inStandby = false
 
     fun start(id: RunId, options: VpnOptions, admitted: () -> Boolean) {
         val run = Run(id)
+        var keepStandbyOnFailure = false
         try {
             synchronized(lock) {
-                opened?.let(::release)
+                keepStandbyOnFailure = inStandby
+                inStandby = false
+                opened?.let { release(it, stopModules = true) }
                 opened = run
                 current.set(run)
-                resources.startModules()
-                run.modules = true
+                if (!modulesStarted) {
+                    resources.startModules()
+                    modulesStarted = true
+                }
             }
             val tunnel = resources.openTunnel(options) ?: return
             synchronized(lock) {
@@ -55,26 +61,55 @@ class ManagedRuns(private val resources: RunResources) {
             }
         } catch (error: Exception) {
             current.compareAndSet(run, null)
-            synchronized(lock) { release(run) }
+            synchronized(lock) {
+                val keepModules = keepStandbyOnFailure && !inStandby && opened === run
+                if (keepModules) {
+                    inStandby = true
+                    release(run, stopModules = false)
+                } else {
+                    release(run, stopModules = !inStandby)
+                }
+            }
             throw error
+        }
+    }
+
+    fun standby() {
+        current.set(null)
+        synchronized(lock) {
+            inStandby = true
+            opened?.let { release(it, stopModules = false) }
+            if (!modulesStarted) {
+                resources.startModules()
+                modulesStarted = true
+            }
         }
     }
 
     fun holds(id: RunId): Boolean = current.get()?.id == id
 
     fun end(): RunId? {
-        val run = current.getAndSet(null) ?: return null
-        synchronized(lock) { release(run) }
-        return run.id
+        val run = current.getAndSet(null)
+        synchronized(lock) {
+            inStandby = false
+            val target = run ?: opened
+            if (target != null) {
+                release(target, stopModules = true)
+            } else if (modulesStarted) {
+                modulesStarted = false
+                resources.stopModules()
+            }
+        }
+        return run?.id
     }
 
-    private fun release(run: Run) {
+    private fun release(run: Run, stopModules: Boolean) {
         if (opened === run) {
             opened = null
         }
         try {
-            if (run.modules) {
-                run.modules = false
+            if (stopModules && modulesStarted) {
+                modulesStarted = false
                 resources.stopModules()
             }
         } finally {

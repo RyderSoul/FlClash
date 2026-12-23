@@ -64,6 +64,11 @@ class _ConnectivityManagerState extends ConsumerState<ConnectivityManager> {
         }
       },
     );
+    ref.listenManual(appVisibleProvider, (previous, next) {
+      if (previous == false && next) {
+        unawaited(_updateSsid());
+      }
+    });
   }
 
   void _handleResults(NetworkState state) {

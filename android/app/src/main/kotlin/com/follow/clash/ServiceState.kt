@@ -32,6 +32,8 @@ object ServiceState {
 
     fun handleOnDemandResume() = machine.handleOnDemandResume()
 
+    fun recheckOnDemand() = AndroidServiceStateHost.recheckOnDemand()
+
     fun handleBroadcast(action: BroadcastAction, extra: (String) -> Long?) =
         machine.handleBroadcast(action, extra)
 }

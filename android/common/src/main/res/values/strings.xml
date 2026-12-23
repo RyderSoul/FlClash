@@ -2,5 +2,4 @@
 <resources>
     <string name="app_name">Concord</string>
     <string name="service_channel_name">Concord Service</string>
-    <string name="standby_channel_name">Concord On-Demand Standby</string>
 </resources>

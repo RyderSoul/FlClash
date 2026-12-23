@@ -9,8 +9,11 @@ import com.follow.clash.plugins.ServiceChannel
 import com.follow.clash.service.ServiceConfig
 import com.follow.clash.service.models.NotificationParams
 import io.flutter.embedding.engine.FlutterEngine
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 /**
  * The machine owns the arbitration and the transitions; this is only the part that cannot run on a
@@ -30,14 +33,12 @@ internal interface ServiceStateHost {
 
     fun updateMitm(enabled: Boolean)
 
-    fun updateStandbySsid(ssid: String?) {}
-
-    suspend fun enterStandby() {}
-
-    suspend fun leaveStandby() {}
+    fun updateStandby(active: Boolean, ssid: String?) {}
 
     // Must never re-enter ServiceStateMachine synchronously.
     fun updateOnDemandWatch(active: Boolean, excludeSSIDs: List<String>) {}
+
+    fun recheckOnDemand() {}
 
     fun loadSharedState(): SharedState
 
@@ -59,6 +60,28 @@ internal interface AppGateway {
 
     fun prepareVpn(request: VpnConsentRequest)
 }
+
+internal suspend fun AppGateway.requestStartPermissions(stillCurrent: () -> Boolean): Boolean {
+    val allowed = CompletableDeferred<Boolean>()
+    requestNotificationPermission { permitted ->
+        if (permitted && stillCurrent()) requestLocalNetworkPermission { allowed.complete(true) }
+        else allowed.complete(false)
+    }
+    return allowed.await()
+}
+
+internal suspend fun AppGateway.awaitVpnConsent(register: (VpnConsentRequest) -> Boolean): Boolean =
+    suspendCancellableCoroutine { continuation ->
+        val consent = VpnConsentRequest { granted ->
+            if (continuation.isActive) continuation.resume(granted)
+        }
+        if (!register(consent)) {
+            consent.settle(false)
+            return@suspendCancellableCoroutine
+        }
+        continuation.invokeOnCancellation { consent.settle(false) }
+        prepareVpn(consent)
+    }
 
 /** One start's wait for VPN consent. It settles once; the main thread shows no dialog for it after. */
 internal class VpnConsentRequest(private val answer: (Boolean) -> Unit) {
@@ -119,14 +142,13 @@ internal object AndroidServiceStateHost : ServiceStateHost {
 
     override fun updateMitm(enabled: Boolean) = ServiceConfig.updateMitm(enabled)
 
-    override fun updateStandbySsid(ssid: String?) = ServiceConfig.updateStandbySsid(ssid)
-
-    override suspend fun enterStandby() = StandbyController.enter()
-
-    override suspend fun leaveStandby() = StandbyController.leave()
+    override fun updateStandby(active: Boolean, ssid: String?) =
+        ServiceConfig.updateStandby(active, ssid)
 
     override fun updateOnDemandWatch(active: Boolean, excludeSSIDs: List<String>) =
         NativeOnDemandWatcher.update(active, excludeSSIDs)
+
+    override fun recheckOnDemand() = NativeOnDemandWatcher.recheck()
 
     override fun loadSharedState(): SharedState = GlobalState.application.sharedState
 

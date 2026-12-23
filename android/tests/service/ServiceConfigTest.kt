@@ -20,14 +20,14 @@ class ServiceConfigTest {
     }
 
     @Test
-    fun `standby ssid and content label follow updates`() = runTest {
-        ServiceConfig.updateStandbySsid("HomeWiFi")
-        assertEquals("HomeWiFi", ServiceConfig.standbySsid.value)
+    fun `standby state and content label follow updates`() = runTest {
+        ServiceConfig.updateStandby(true, "HomeWiFi")
+        assertEquals(StandbyState(active = true, ssid = "HomeWiFi"), ServiceConfig.standby.value)
         assertEquals("Suspended · HomeWiFi", formatStandbyContent("Suspended…", "HomeWiFi"))
         assertEquals("挂起中", formatStandbyContent("挂起中…", null))
 
-        ServiceConfig.updateStandbySsid(null)
-        assertEquals(null, ServiceConfig.standbySsid.value)
+        ServiceConfig.updateStandby(false)
+        assertEquals(StandbyState(active = false, ssid = null), ServiceConfig.standby.value)
     }
 
     @Test

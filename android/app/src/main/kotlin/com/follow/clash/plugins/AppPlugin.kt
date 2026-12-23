@@ -14,6 +14,7 @@ import android.provider.Settings
 import androidx.core.view.OnApplyWindowInsetsListener
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.follow.clash.MainActivity
 import com.follow.clash.SystemCaStore
 import com.follow.clash.VpnConsentRequest
 import com.follow.clash.common.Components
@@ -79,6 +80,7 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
             application = GlobalState.application,
             packageResolver = { packageResolver },
             currentActivity = { activity },
+            isActivityForeground = { MainActivity.isForeground },
             onMainThread = ::onMainThread,
         )
     }
@@ -303,6 +305,10 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
 
     fun requestLocalNetworkPermission(callback: (Boolean) -> Unit) =
         permissions.requestLocalNetworkPermission(callback)
+
+    fun refreshNetwork() {
+        networkWatcher?.refresh()
+    }
 
     internal fun prepareVpn(request: VpnConsentRequest) = permissions.prepareVpn(request)
 

@@ -91,23 +91,6 @@ fun Context.ensureNotificationChannel() {
             GlobalState.NOTIFICATION_CHANNEL,
             getString(R.string.service_channel_name),
             NotificationManager.IMPORTANCE_LOW,
-        ),
-    )
-}
-
-fun Context.ensureStandbyNotificationChannel() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-        return
-    }
-    val manager = getSystemService(NotificationManager::class.java) ?: return
-    if (manager.getNotificationChannel(GlobalState.STANDBY_NOTIFICATION_CHANNEL) != null) {
-        return
-    }
-    manager.createNotificationChannel(
-        NotificationChannel(
-            GlobalState.STANDBY_NOTIFICATION_CHANNEL,
-            getString(R.string.standby_channel_name),
-            NotificationManager.IMPORTANCE_MIN,
         ).apply {
             setShowBadge(false)
         },

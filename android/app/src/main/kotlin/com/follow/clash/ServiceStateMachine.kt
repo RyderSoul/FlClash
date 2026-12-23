@@ -19,10 +19,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlin.coroutines.resume
 
 private typealias OpenRun = suspend (RunRequest, VpnOptions, StartKind, SharedState?) -> Unit
 
@@ -330,10 +328,10 @@ internal class ServiceStateMachine(
         change {
             val prior = currentCommand()
             if (prior == null || prior.delivery == Delivery.Offered) {
-                host.updateStandbySsid(null)
+                onDemand.clearStandby()
                 return CompletableDeferred(false)
             }
-            host.updateStandbySsid(ssid)
+            onDemand.noteStandbySsid(ssid, active = !isRunRequested)
             if (!isRunRequested) return CompletableDeferred(true)
             if (prior.delivery !is Delivery.Submitted) return CompletableDeferred(false)
             val request = replace(false)
@@ -359,7 +357,10 @@ internal class ServiceStateMachine(
                     restoreStored = ::restoreSharedState,
                     setupCore = { state -> setupCore(request, state) },
                     withPreparationLock = { block -> startPreparationLock.withLock { block() } },
-                    runAttempt = { options -> runStartAttempt(request, options, StartKind.START) },
+                    runAttempt = { options ->
+                        runStartAttempt(request, options, StartKind.START, keepStandbyOnFailure = true)
+                    },
+                    returnToStandby = { returnToStandby(request) },
                     abandon = { failure -> abandon(request, failure) },
                 )
             }
@@ -367,6 +368,19 @@ internal class ServiceStateMachine(
         }
         work.start()
         return work
+    }
+
+    private suspend fun returnToStandby(request: RunRequest) {
+        val kept = synchronized(runLock) {
+            if (!isCurrent(request)) return
+            val prior = currentCommand() ?: return
+            val paused = replace(false)
+            command = Command(prior.channel, prior.revision, paused, prior.open, control = prior.control)
+            publish()
+            paused
+        }
+        reconcileStopped(unbound = false)
+        if (isCurrent(kept)) host.log("Deferred standby resume; waiting for next trigger")
     }
 
     private fun reissue(channel: ServiceChannel, revision: Int, expected: Int?, running: Boolean): Boolean {
@@ -502,14 +516,7 @@ internal class ServiceStateMachine(
         if (state != null && !setupCore(request, state)) return abandon(request)
         if (!isCurrent(request)) return abandon(request)
         val app = host.app()
-        if (app != null) {
-            val allowed = CompletableDeferred<Boolean>()
-            app.requestNotificationPermission { permitted ->
-                if (permitted && isCurrent(request)) app.requestLocalNetworkPermission { allowed.complete(true) }
-                else allowed.complete(false)
-            }
-            if (!allowed.await()) return abandon(request)
-        }
+        if (app != null && !app.requestStartPermissions { isCurrent(request) }) return abandon(request)
         startPreparationLock.withLock {
             if (!isCurrent(request)) return@withLock abandon(request)
             if (!prepareVpn(request, ServiceMode.of(options))) {
@@ -559,12 +566,15 @@ internal class ServiceStateMachine(
         request: RunRequest,
         options: VpnOptions,
         kind: StartKind,
+        keepStandbyOnFailure: Boolean = false,
     ): Boolean = transitionLock.withLock {
         val started = isCurrent(request) && transitioning(RunState.STARTING) {
-            if (runner.bindingIdentity != null && (kind == StartKind.RESTART || runtime?.satisfiedBy == null)) {
+            if (runner.bindingIdentity != null && !runner.isInStandby &&
+                (kind == StartKind.RESTART || runtime?.satisfiedBy == null)
+            ) {
                 stopService()
             }
-            startRun(request, options) && isCurrent(request)
+            startRun(request, options, keepStandbyOnFailure) && isCurrent(request)
         }
         if (started) {
             onDemand.clearStandby()
@@ -572,12 +582,19 @@ internal class ServiceStateMachine(
         started
     }
 
-    private suspend fun startRun(request: RunRequest, options: VpnOptions): Boolean {
+    private suspend fun startRun(
+        request: RunRequest,
+        options: VpnOptions,
+        keepStandbyOnFailure: Boolean = false,
+    ): Boolean {
         if (!isCurrent(request)) return false
         val startedAt = System.currentTimeMillis()
-        val started = runner.start(options, admitted = { isCurrent(request) }) { run ->
-            commit(ServiceRuntime(run, options, startedAt, request))
-        }
+        val started = runner.start(
+            options,
+            admitted = { isCurrent(request) },
+            commit = { run -> commit(ServiceRuntime(run, options, startedAt, request)) },
+            keepStandbyOnFailure = keepStandbyOnFailure,
+        )
         if (!started) dropRuntime()
         return started
     }
@@ -605,17 +622,21 @@ internal class ServiceStateMachine(
 
     private suspend fun reconcileStopped(unbound: Boolean = true) = transitionLock.withLock {
         if (runtime?.satisfiedBy != null) return@withLock
-        if (synchronized(runLock) { isPausedNow }) {
-            host.enterStandby()
+        val standbyMode = synchronized(runLock) {
+            onDemand.standbyMode(isPausedNow, runtime, sharedState)
+        }
+        if (standbyMode != null) {
+            onDemand.showStandby()
+            runner.enterStandby(standbyMode)
+            dropRuntime()
+            if (synchronized(runLock) { isWantedNow }) return@withLock
         }
         if (runtime != null || runner.bindingIdentity != null) {
             stopLocked()
         } else if (unbound && synchronized(runLock) { currentCommand()?.delivery !is Delivery.Submitted }) {
             stopService()
         }
-        if (!synchronized(runLock) { isWantedNow }) {
-            onDemand.clearStandby()
-        }
+        if (!synchronized(runLock) { isWantedNow }) onDemand.clearStandby()
     }
 
     private suspend fun stopLocked() = transitioning(RunState.STOPPING) { stopService() }
@@ -691,7 +712,7 @@ internal class ServiceStateMachine(
         val paused = !current.running && active != null
         val owner = active?.takeIf { it.delivery != Delivery.Offered && it.channel != null }?.control
         val idle = state == RunState.STOPPED && runtime == null && transition == null &&
-            runner.bindingIdentity == null && outstanding == 0
+            (runner.bindingIdentity == null || runner.isInStandby && paused) && outstanding == 0
         val problem = failure?.takeIf { command?.channel != null }
         publications.value = Observation(
             ++sequence, intent, current.running || paused, paused,
@@ -708,25 +729,12 @@ internal class ServiceStateMachine(
     }
 
     private suspend fun prepareVpn(request: RunRequest, mode: ServiceMode): Boolean {
-        if (mode == ServiceMode.PROXY) {
-            return true
-        }
+        if (mode == ServiceMode.PROXY) return true
         val app = host.app() ?: return host.isVpnPermissionGranted()
-        return suspendCancellableCoroutine { continuation ->
-            val consent = VpnConsentRequest { granted ->
-                if (continuation.isActive) continuation.resume(granted)
+        return app.awaitVpnConsent { consent ->
+            synchronized(runLock) {
+                isCurrent(request).also { if (it) pendingConsent = consent }
             }
-            val registered = synchronized(runLock) {
-                isCurrent(request).also { current ->
-                    if (current) pendingConsent = consent
-                }
-            }
-            if (!registered) {
-                consent.settle(false)
-                return@suspendCancellableCoroutine
-            }
-            continuation.invokeOnCancellation { consent.settle(false) }
-            app.prepareVpn(consent)
         }
     }
 

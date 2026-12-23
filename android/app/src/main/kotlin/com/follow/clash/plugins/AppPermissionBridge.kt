@@ -9,6 +9,7 @@ import android.net.VpnService
 import android.os.Build
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import com.follow.clash.VpnConsentRequest
 import com.follow.clash.common.PendingCallback
 import com.follow.clash.packages.PackageResolver
@@ -17,8 +18,12 @@ internal class AppPermissionBridge(
     private val application: Context,
     private val packageResolver: () -> PackageResolver,
     private val currentActivity: () -> Activity?,
+    private val isActivityForeground: () -> Boolean = { true },
     private val onMainThread: (() -> Unit) -> Unit,
 ) {
+    private val preferences by lazy {
+        application.getSharedPreferences(PERMISSION_PREFERENCES, Context.MODE_PRIVATE)
+    }
     private val vpnConsent = VpnConsent {
         val intent = VpnService.prepare(application)
         val activity = currentActivity()
@@ -54,21 +59,31 @@ internal class AppPermissionBridge(
                 application,
                 Manifest.permission.POST_NOTIFICATIONS,
             )
-            if (permission == PackageManager.PERMISSION_GRANTED || skipNotificationPermissionRequest) {
+            if (shouldSkipNotificationPrompt(
+                    permissionGranted = permission == PackageManager.PERMISSION_GRANTED,
+                    sessionSkipped = skipNotificationPermissionRequest,
+                    promptedBefore = hasPromptedNotification(),
+                    activityForeground = isActivityForeground(),
+                )
+            ) {
                 resolveNotification(true)
                 return@onMainThread
             }
             if (isRequestingNotificationPermission) {
                 return@onMainThread
             }
+            val activity = currentActivity()
+            if (activity == null) {
+                resolveNotification(true)
+                return@onMainThread
+            }
             isRequestingNotificationPermission = true
-            currentActivity()?.let {
-                ActivityCompat.requestPermissions(
-                    it,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    NOTIFICATION_PERMISSION_REQUEST_CODE,
-                )
-            } ?: resolveNotification(true)
+            markNotificationPrompted()
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                NOTIFICATION_PERMISSION_REQUEST_CODE,
+            )
             return@onMainThread
         }
         resolveNotification(true)
@@ -80,7 +95,7 @@ internal class AppPermissionBridge(
             resolveLocalNetwork(true)
             return@onMainThread
         }
-        if (skipLocalNetworkPermissionRequest) {
+        if (skipLocalNetworkPermissionRequest || !isActivityForeground()) {
             resolveLocalNetwork(false)
             return@onMainThread
         }
@@ -162,6 +177,13 @@ internal class AppPermissionBridge(
         else -> false
     }
 
+    private fun hasPromptedNotification(): Boolean =
+        runCatching { preferences.getBoolean(KEY_NOTIFICATION_PROMPTED, false) }.getOrDefault(false)
+
+    private fun markNotificationPrompted() {
+        runCatching { preferences.edit { putBoolean(KEY_NOTIFICATION_PROMPTED, true) } }
+    }
+
     private fun hasLocalNetworkPermission(): Boolean = ContextCompat.checkSelfPermission(
         application,
         Manifest.permission.ACCESS_LOCAL_NETWORK,
@@ -189,8 +211,18 @@ internal class AppPermissionBridge(
         const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1002
         const val INSTALLED_APPS_PERMISSION_REQUEST_CODE = 1003
         const val LOCAL_NETWORK_PERMISSION_REQUEST_CODE = 1004
+        private const val PERMISSION_PREFERENCES = "app_permission_prompts"
+        private const val KEY_NOTIFICATION_PROMPTED = "notification_prompted"
 
         fun isPermissionGranted(grantResults: IntArray): Boolean =
             grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+
+        fun shouldSkipNotificationPrompt(
+            permissionGranted: Boolean,
+            sessionSkipped: Boolean,
+            promptedBefore: Boolean,
+            activityForeground: Boolean,
+        ): Boolean =
+            permissionGranted || sessionSkipped || promptedBefore || !activityForeground
     }
 }

@@ -1,6 +1,9 @@
 package com.follow.clash
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -10,8 +13,10 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import com.follow.clash.common.GlobalState
+import com.follow.clash.common.registerReceiverCompat
 import java.util.concurrent.ConcurrentHashMap
 
 internal fun normalizeWifiSsid(ssid: String?): String? {
@@ -41,16 +46,24 @@ internal object NativeOnDemandWatcher {
 
     private var registered = false
     private var callback: ConnectivityManager.NetworkCallback? = null
+    private var screenReceiver: BroadcastReceiver? = null
     private var excludes: Set<String> = emptySet()
     private var bestNetwork: Pair<Network, NetworkCapabilities>? = null
     private val legacyNetworks = ConcurrentHashMap<Network, NetworkCapabilities>()
     private var lastDecision: OnDemandDecision? = null
+    private var lastRecheckAt = 0L
     private val evaluateTask = Runnable(::evaluate)
 
     fun update(active: Boolean, excludeSSIDs: List<String>) {
         val nextExcludes = excludeSSIDs.toSet()
         handler.post {
             applyConfig(active && nextExcludes.isNotEmpty(), nextExcludes)
+        }
+    }
+
+    fun recheck() {
+        handler.post {
+            recheckOnHandler()
         }
     }
 
@@ -91,6 +104,7 @@ internal object NativeOnDemandWatcher {
         result.onSuccess {
             callback = next
             registered = true
+            registerScreenReceiver()
         }.onFailure { error ->
             GlobalState.log("Unable to watch on-demand Wi-Fi state: $error")
         }
@@ -98,15 +112,114 @@ internal object NativeOnDemandWatcher {
 
     private fun stopWatching() {
         handler.removeCallbacks(evaluateTask)
+        unregisterScreenReceiver()
         val current = callback
         callback = null
         registered = false
         bestNetwork = null
         legacyNetworks.clear()
         lastDecision = null
+        lastRecheckAt = 0L
         if (current != null) {
             connectivity?.let { cm ->
                 runCatching { cm.unregisterNetworkCallback(current) }
+            }
+        }
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_USER_PRESENT ||
+                    intent?.action == Intent.ACTION_SCREEN_ON
+                ) {
+                    recheck()
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            GlobalState.application.registerReceiverCompat(receiver, filter, exported = true)
+            screenReceiver = receiver
+        }.onFailure { error ->
+            GlobalState.log("Unable to register on-demand unlock receiver: $error")
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        val current = screenReceiver ?: return
+        screenReceiver = null
+        runCatching { GlobalState.application.unregisterReceiver(current) }
+    }
+
+    private fun recheckOnHandler() {
+        if (!registered || excludes.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRecheckAt < RECHECK_COOLDOWN_MILLIS) return
+        lastRecheckAt = now
+        val cm = connectivity ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            pruneModernBestNetwork(cm)
+            reregisterModernCallback(cm)
+        } else {
+            pruneLegacyNetworks(cm)
+        }
+        scheduleEvaluate(SETTLE_MILLIS)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun pruneModernBestNetwork(cm: ConnectivityManager) {
+        val cached = bestNetwork
+        if (cached != null) {
+            val liveCaps = runCatching { cm.getNetworkCapabilities(cached.first) }.getOrNull()
+            if (liveCaps == null ||
+                !liveCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                !liveCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            ) {
+                bestNetwork = null
+            }
+        }
+        val active = runCatching { cm.activeNetwork }.getOrNull() ?: return
+        val activeCaps = runCatching { cm.getNetworkCapabilities(active) }.getOrNull() ?: return
+        if (!activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        ) {
+            bestNetwork = null
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun reregisterModernCallback(cm: ConnectivityManager) {
+        val previous = callback
+        val next = createModernCallback()
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerBestMatchingNetworkCallback(request, next, handler)
+        }.onSuccess {
+            callback = next
+            if (previous != null) {
+                runCatching { cm.unregisterNetworkCallback(previous) }
+            }
+        }.onFailure { error ->
+            GlobalState.log("Unable to refresh on-demand Wi-Fi watcher: $error")
+        }
+    }
+
+    private fun pruneLegacyNetworks(cm: ConnectivityManager) {
+        val iterator = legacyNetworks.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val caps = runCatching { cm.getNetworkCapabilities(entry.key) }.getOrNull()
+            if (caps == null) {
+                iterator.remove()
+            } else {
+                entry.setValue(caps)
             }
         }
     }
@@ -209,3 +322,4 @@ internal object NativeOnDemandWatcher {
 private const val UNKNOWN_SSID = "<unknown ssid>"
 private const val SETTLE_MILLIS = 500L
 private const val INITIAL_SETTLE_MILLIS = 1_500L
+private const val RECHECK_COOLDOWN_MILLIS = 1_000L

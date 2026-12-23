@@ -125,6 +125,20 @@ class DefaultNetworkWatcher(
         registered = false
     }
 
+    fun refresh() {
+        handler.post {
+            if (!registered) return@post
+            val active = connectivity.activeNetwork
+            current = active?.let { network ->
+                connectivity.getNetworkCapabilities(network)?.let { network to it }
+            }
+            own = active?.let { network ->
+                connectivity.getLinkProperties(network)?.let { linkFrom(network, it) }
+            }
+            offer()
+        }
+    }
+
     // FlClash's tunnel follows the system default and the request excludes VPNs,
     // so the best match is what that tunnel runs over.
     private fun watchUnderlying() {

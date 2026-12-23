@@ -11,8 +11,6 @@ import kotlinx.coroutines.SupervisorJob
 object GlobalState : CoroutineScope by CoroutineScope(SupervisorJob() + Dispatchers.Default) {
     const val NOTIFICATION_CHANNEL = "FlClash"
     const val NOTIFICATION_ID = 1
-    const val STANDBY_NOTIFICATION_CHANNEL = "FlClashStandby"
-    const val STANDBY_NOTIFICATION_ID = 2
     private const val ANY_PID = 0
     private const val EVERY_EXIT_RECORD = 0
 

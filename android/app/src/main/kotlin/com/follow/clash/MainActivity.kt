@@ -19,8 +19,27 @@ class MainActivity : FlutterActivity() {
         ServiceState.attachFlutterEngine(flutterEngine)
     }
 
+    override fun onResume() {
+        super.onResume()
+        isForeground = true
+        ServiceState.recheckOnDemand()
+        flutterEngine?.plugin<AppPlugin>()?.refreshNetwork()
+    }
+
+    override fun onPause() {
+        isForeground = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        isForeground = false
         flutterEngine?.let(ServiceState::detachFlutterEngine)
         super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        var isForeground = false
+            private set
     }
 }

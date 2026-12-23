@@ -18,6 +18,7 @@ import com.follow.clash.common.startForeground
 import com.follow.clash.common.toPendingIntent
 import com.follow.clash.service.R
 import com.follow.clash.service.ServiceConfig
+import com.follow.clash.service.formatStandbyContent
 import com.follow.clash.service.idleSpeedText
 import com.follow.clash.service.speedTexts
 import com.follow.clash.service.models.NotificationParams
@@ -36,13 +37,18 @@ private data class ExtendedNotificationParams(
     val stopText: String,
     val showStopAction: Boolean,
     val contentText: String,
+    val showWhen: Boolean,
 )
 
-private fun NotificationParams.extended(speedText: String) = ExtendedNotificationParams(
+private fun NotificationParams.extended(
+    contentText: String,
+    showWhen: Boolean,
+) = ExtendedNotificationParams(
     title,
     stopText,
     showStopAction,
-    speedText,
+    contentText,
+    showWhen,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -52,7 +58,7 @@ internal class NotificationModule(
 ) : ServiceModule {
     override fun start() {
         service.ensureNotificationChannel()
-        update(ServiceConfig.notificationParams.value.extended(idleSpeedText))
+        update(currentParams())
         scope.launch {
             // Some ROMs, vivo's among them, drop updates posted behind the
             // keyguard, so unlocking restarts the loop to post once more.
@@ -69,13 +75,37 @@ internal class NotificationModule(
             }.collectLatest { screenOn ->
                 if (!screenOn) return@collectLatest
                 val params = ServiceConfig.notificationParams
-                params.map { it.onlyStatisticsProxy }
-                    .distinctUntilChanged()
-                    .flatMapLatest(::speedTexts)
-                    .combine(params) { speedText, current -> current.extended(speedText) }
-                    .distinctUntilChanged()
-                    .collect(::update)
+                ServiceConfig.standby.flatMapLatest { standby ->
+                    if (standby.active) {
+                        params.map { current ->
+                            current.extended(
+                                formatStandbyContent(current.suspendedText, standby.ssid),
+                                showWhen = false,
+                            )
+                        }
+                    } else {
+                        params.map { it.onlyStatisticsProxy }
+                            .distinctUntilChanged()
+                            .flatMapLatest(::speedTexts)
+                            .combine(params) { speedText, current ->
+                                current.extended(speedText, showWhen = true)
+                            }
+                    }
+                }.distinctUntilChanged().collect(::update)
             }
+        }
+    }
+
+    private fun currentParams(): ExtendedNotificationParams {
+        val params = ServiceConfig.notificationParams.value
+        val standby = ServiceConfig.standby.value
+        return if (standby.active) {
+            params.extended(
+                formatStandbyContent(params.suspendedText, standby.ssid),
+                showWhen = false,
+            )
+        } else {
+            params.extended(idleSpeedText, showWhen = true)
         }
     }
 
@@ -100,6 +130,7 @@ internal class NotificationModule(
             }
             setShowWhen(true)
             setOnlyAlertOnce(true)
+            setSilent(true)
         }
     }
 
@@ -110,6 +141,7 @@ internal class NotificationModule(
             with(notificationBuilder) {
                 setContentTitle(params.title)
                 setContentText(params.contentText)
+                setShowWhen(params.showWhen)
                 clearActions()
                 if (params.showStopAction) {
                     addAction(0, params.stopText, stopIntent)

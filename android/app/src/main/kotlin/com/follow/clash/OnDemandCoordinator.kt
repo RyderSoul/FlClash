@@ -16,6 +16,9 @@ internal class OnDemandCoordinator(
     @Volatile
     private var coreConfigured = false
 
+    @Volatile
+    private var standbySsid: String? = null
+
     fun markCoreConfigured() {
         coreConfigured = true
     }
@@ -37,10 +40,26 @@ internal class OnDemandCoordinator(
         else -> synced
     }
 
-    suspend fun clearStandby() {
-        host.updateStandbySsid(null)
-        host.leaveStandby()
+    fun noteStandbySsid(ssid: String, active: Boolean) {
+        standbySsid = ssid
+        if (active) host.updateStandby(true, ssid)
     }
+
+    fun showStandby() {
+        host.updateStandby(true, standbySsid)
+    }
+
+    fun clearStandby() {
+        standbySsid = null
+        host.updateStandby(false, null)
+    }
+
+    fun standbyMode(paused: Boolean, runtime: ServiceRuntime?, state: SharedState): ServiceMode? =
+        if (paused && state.excludeSSIDs.isNotEmpty()) {
+            (runtime?.options ?: state.vpnOptions)?.let(ServiceMode::of) ?: ServiceMode.VPN
+        } else {
+            null
+        }
 
     suspend fun setupCore(state: SharedState, stillCurrent: suspend () -> Boolean): Boolean {
         if (!stillCurrent()) return false
@@ -78,6 +97,7 @@ internal class OnDemandCoordinator(
         setupCore: suspend (SharedState) -> Boolean,
         withPreparationLock: suspend (suspend () -> Unit) -> Unit,
         runAttempt: suspend (VpnOptions) -> Boolean,
+        returnToStandby: suspend () -> Unit,
         abandon: suspend (StartFailure?) -> Unit,
     ) {
         try {
@@ -110,13 +130,13 @@ internal class OnDemandCoordinator(
                         delay(resumeBackoffMillis[attempt])
                     }
                 }
-                abandon(StartFailure.SERVICE)
+                returnToStandby()
             }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             host.log("Unable to resume service from standby: $error")
-            abandon(StartFailure.SERVICE)
+            if (stillCurrent()) returnToStandby() else abandon(null)
         }
     }
 

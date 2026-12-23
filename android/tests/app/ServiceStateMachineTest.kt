@@ -133,10 +133,12 @@ private class MainThreadApp : AppGateway {
 private class FakeService : ManagedService, RunResources {
     private val runs = ManagedRuns(this)
     var starts = 0
+    var standbys = 0
     var stops = 0
     var failStart = false
     var lastOptions: VpnOptions? = null
     var beforeStart: (() -> Unit)? = null
+    var beforeStandby: (() -> Unit)? = null
     var beforeStop: (() -> Unit)? = null
     var afterTunnelOpened: (() -> Unit)? = null
     var modulesUp = 0
@@ -153,6 +155,12 @@ private class FakeService : ManagedService, RunResources {
         beforeStart?.invoke()
         check(!failStart) { "The service refused to start" }
         runs.start(run, options, admitted)
+    }
+
+    override fun standby() {
+        standbys++
+        beforeStandby?.invoke()
+        runs.standby()
     }
 
     override fun holds(run: RunId): Boolean = runs.holds(run)
@@ -410,20 +418,11 @@ private class FakeHost(
         mitm += enabled
     }
 
-    override fun updateStandbySsid(ssid: String?) {
+    override fun updateStandby(active: Boolean, ssid: String?) {
+        standbyActive = active
         standbySsids += ssid
-    }
-
-    override suspend fun enterStandby() {
-        standbyActive = true
-        standbyEvents += "enter"
-        onEnterStandby?.invoke()
-    }
-
-    override suspend fun leaveStandby() {
-        standbyActive = false
-        standbyEvents += "leave"
-        onLeaveStandby?.invoke()
+        standbyEvents += if (active) "enter" else "leave"
+        if (active) onEnterStandby?.invoke() else onLeaveStandby?.invoke()
     }
 
     override fun updateOnDemandWatch(active: Boolean, excludeSSIDs: List<String>) {
@@ -3425,13 +3424,8 @@ class ServiceStateMachineTest {
     }
 
     @Test
-    fun `pause enters standby before stopping VPN and resume leaves standby after VPN starts`() = runTest {
+    fun `pause keeps the same foreground service in standby and resume reattaches in place`() = runTest {
         val host = FakeHost(backgroundScope)
-        val events = mutableListOf<String>()
-        host.onEnterStandby = { events += "standby:enter" }
-        host.onLeaveStandby = { events += "standby:leave" }
-        host.service.beforeStart = { events += "vpn:start" }
-        host.system.beforeStopServices = { events += "vpn:stop" }
         val wire = wire(host)
         wire.call(
             "syncState",
@@ -3440,23 +3434,37 @@ class ServiceStateMachineTest {
         wire.command("claim", 1).await()
         wire.command("start", 1).await()
         assertFalse(host.standbyActive)
+        assertEquals(1, host.system.binds)
+        assertEquals(1, host.service.modulesUp)
+        assertEquals(1, host.service.tunnelsHeld)
         assertEquals(true to listOf("HomeWiFi"), host.watchUpdates.last())
 
-        events.clear()
         assertEquals(0L, wire.command("pause", 2, 1).await())
         testScheduler.runCurrent()
         assertTrue(host.standbyActive)
         assertTrue(host.machine.isPaused)
-        assertEquals(listOf("standby:enter", "vpn:stop"), events)
+        assertTrue(host.runner.isInStandby)
+        assertTrue(host.machine.changes.value!!.settled)
+        assertEquals(1, host.system.binds)
+        assertEquals(1, host.service.modulesUp)
+        assertEquals(0, host.service.tunnelsHeld)
+        assertEquals(0, host.stopCalls)
+        assertEquals(1, host.service.standbys)
 
-        events.clear()
         host.machine.handleOnDemandResume().await()
         assertFalse(host.standbyActive)
+        assertFalse(host.runner.isInStandby)
         assertEquals(RunState.STARTED, host.machine.runState.value)
-        assertEquals(listOf("vpn:start", "standby:leave"), events)
+        assertEquals(1, host.system.binds)
+        assertEquals(1, host.service.modulesUp)
+        assertEquals(1, host.service.tunnelsHeld)
+        assertEquals(0, host.stopCalls)
 
         host.machine.handleStopAction().await()
         assertFalse(host.standbyActive)
+        assertEquals(0, host.service.modulesUp)
+        assertEquals(0, host.service.tunnelsHeld)
+        assertEquals(1, host.stopCalls)
         assertEquals(false to listOf("HomeWiFi"), host.watchUpdates.last())
     }
 
@@ -3480,18 +3488,23 @@ class ServiceStateMachineTest {
         assertTrue(host.standbyActive)
         assertTrue(host.machine.isPaused)
         assertEquals("HomeWiFi", host.standbySsids.last())
+        assertEquals(1, host.service.modulesUp)
+        assertEquals(0, host.service.tunnelsHeld)
 
         old.detach()
         testScheduler.runCurrent()
         assertTrue(host.machine.isPaused)
         assertTrue(host.machine.changes.value!!.wanted)
         assertTrue(host.standbyActive)
+        assertEquals(1, host.service.modulesUp)
 
         host.machine.handleOnDemandResume().await()
         assertEquals(RunState.STARTED, host.machine.runState.value)
         assertFalse(host.standbyActive)
         assertNull(host.standbySsids.last())
         assertEquals(1, app.notifications)
+        assertEquals(1, host.system.binds)
+        assertEquals(1, host.service.modulesUp)
         assertEquals(2, host.system.listenerStarts)
     }
 
@@ -3519,8 +3532,44 @@ class ServiceStateMachineTest {
         resumed.await()
 
         assertEquals(2, attempts)
+        assertEquals(1, host.system.binds)
+        assertEquals(1, host.service.modulesUp)
         assertEquals(RunState.STARTED, host.machine.runState.value)
         assertFalse(host.standbyActive)
+    }
+
+    @Test
+    fun `exhausted native resume retries keep standby alive for a later trigger`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val wire = wire(host)
+        wire.call(
+            "syncState",
+            Gson().toJson(configuredState().copy(excludeSSIDs = listOf("HomeWiFi"))),
+        ).await()
+        wire.command("claim", 1).await()
+        wire.command("start", 1).await()
+        assertTrue(host.machine.handleOnDemandSuspend("HomeWiFi").await())
+        testScheduler.runCurrent()
+
+        host.service.failStart = true
+        val firstResume = host.machine.handleOnDemandResume()
+        testScheduler.advanceUntilIdle()
+        firstResume.await()
+
+        assertTrue(host.machine.isPaused)
+        assertTrue(host.standbyActive)
+        assertTrue(host.runner.isInStandby)
+        assertEquals(1, host.system.binds)
+        assertEquals(1, host.service.modulesUp)
+        assertEquals(0, host.stopCalls)
+        assertEquals(true to listOf("HomeWiFi"), host.watchUpdates.last())
+
+        host.service.failStart = false
+        host.machine.handleOnDemandResume().await()
+        assertEquals(RunState.STARTED, host.machine.runState.value)
+        assertFalse(host.standbyActive)
+        assertEquals(1, host.system.binds)
+        assertEquals(1, host.service.modulesUp)
     }
 
     @Test
@@ -3547,6 +3596,7 @@ class ServiceStateMachineTest {
         assertTrue(host.machine.changes.value!!.wanted)
         assertTrue(host.standbyActive)
         assertEquals(1, host.system.listenerStarts)
+        assertEquals(0, host.service.tunnelsHeld)
 
         host.machine.handleStopAction().await()
         assertFalse(host.machine.isPaused)
